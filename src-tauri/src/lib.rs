@@ -218,48 +218,68 @@ fn open_downloaded_installer(file_path: String) -> Result<(), String> {
 // ---------------- Archive Cabinet Tauri IPC Commands ----------------
 
 #[tauri::command]
-fn archive_get_info(state: State<'_, LocalServerState>) -> serde_json::Value {
-    state.get_archive_info()
+async fn archive_get_info(state: State<'_, LocalServerState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || st.get_archive_info())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn archive_pick_root() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(|| match pick_folder_native_with_prompt("选择三尺台档案柜存储目录")? {
-        Some(path_str) => Ok(serde_json::json!({ "ok": true, "cancelled": false, "path": path_str })),
-        None => Ok(serde_json::json!({ "ok": true, "cancelled": true })),
+async fn archive_pick_root(state: State<'_, LocalServerState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    let Some(_picker_guard) = st.try_acquire_picker() else {
+        return Err("系统文件夹选择窗口已打开，请先完成或取消当前选择".to_string());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = _picker_guard;
+        match pick_folder_native_with_prompt("选择三尺台档案柜存储目录")? {
+            Some(path_str) => {
+                st.approve_picked_dir(std::path::Path::new(&path_str));
+                Ok(serde_json::json!({ "ok": true, "cancelled": false, "path": path_str }))
+            }
+            None => Ok(serde_json::json!({ "ok": true, "cancelled": true })),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_set_root(
+async fn archive_set_root(
     state: State<'_, LocalServerState>,
     target_dir: Option<String>,
     mode: String,
     migrate: Option<bool>,
 ) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
     let target = target_dir
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
-    state.set_archive_root(target, &mode, migrate.unwrap_or(false))
+    let do_migrate = migrate.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || st.set_archive_root(target, &mode, do_migrate))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_list_dir(
+async fn archive_list_dir(
     state: State<'_, LocalServerState>,
     rel_path: Option<String>,
     show_hidden: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
     let rel = rel_path.unwrap_or_default();
-    let entries = archive_fs::list_dir(&root, &rel, show_hidden.unwrap_or(false))?;
-    Ok(serde_json::json!({ "ok": true, "relPath": rel, "entries": entries }))
+    let hidden = show_hidden.unwrap_or(false);
+    let entries = tauri::async_runtime::spawn_blocking(move || archive_fs::list_dir(&root, &rel, hidden))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(serde_json::json!({ "ok": true, "entries": entries }))
 }
 
 #[tauri::command]
-fn archive_tree(
+async fn archive_tree(
     state: State<'_, LocalServerState>,
     rel_path: Option<String>,
     max_depth: Option<usize>,
@@ -267,12 +287,16 @@ fn archive_tree(
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
     let rel = rel_path.unwrap_or_default();
-    let nodes = archive_fs::get_tree(&root, &rel, max_depth.unwrap_or(4), show_hidden.unwrap_or(false))?;
+    let depth = max_depth.unwrap_or(4);
+    let hidden = show_hidden.unwrap_or(false);
+    let nodes = tauri::async_runtime::spawn_blocking(move || archive_fs::get_tree(&root, &rel, depth, hidden))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "nodes": nodes }))
 }
 
 #[tauri::command]
-fn archive_search(
+async fn archive_search(
     state: State<'_, LocalServerState>,
     query: String,
     scope_rel_path: Option<String>,
@@ -281,117 +305,145 @@ fn archive_search(
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
     let scope = scope_rel_path.unwrap_or_default();
-    let entries = archive_fs::search_entries(
-        &root,
-        &query,
-        &scope,
-        limit.unwrap_or(100),
-        show_hidden.unwrap_or(false),
-    )?;
+    let lim = limit.unwrap_or(100);
+    let hidden = show_hidden.unwrap_or(false);
+    let entries =
+        tauri::async_runtime::spawn_blocking(move || archive_fs::search_entries(&root, &query, &scope, lim, hidden))
+            .await
+            .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "entries": entries }))
 }
 
 #[tauri::command]
-fn archive_recent(
+async fn archive_recent(
     state: State<'_, LocalServerState>,
     limit: Option<usize>,
     show_hidden: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let entries = archive_fs::list_recent_files(&root, limit.unwrap_or(30), show_hidden.unwrap_or(false))?;
+    let lim = limit.unwrap_or(30);
+    let hidden = show_hidden.unwrap_or(false);
+    let entries = tauri::async_runtime::spawn_blocking(move || archive_fs::list_recent_files(&root, lim, hidden))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "entries": entries }))
 }
 
 #[tauri::command]
-fn archive_mkdir(state: State<'_, LocalServerState>, rel_path: String) -> Result<serde_json::Value, String> {
+async fn archive_mkdir(state: State<'_, LocalServerState>, rel_path: String) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let entry = archive_fs::create_dir(&root, &rel_path)?;
+    let entry = tauri::async_runtime::spawn_blocking(move || archive_fs::create_dir(&root, &rel_path))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "entry": entry }))
 }
 
 #[tauri::command]
-fn archive_write_file(
+async fn archive_write_file(
     state: State<'_, LocalServerState>,
     rel_path: String,
     base64: String,
     conflict_mode: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let mode = conflict_mode.as_deref().unwrap_or("rename");
-    let entry = archive_fs::write_file_base64(&root, &rel_path, &base64, mode)?;
+    let mode = conflict_mode.unwrap_or_else(|| "rename".to_string());
+    let entry = tauri::async_runtime::spawn_blocking(move || {
+        archive_fs::write_file_base64(&root, &rel_path, &base64, &mode)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "entry": entry }))
 }
 
 #[tauri::command]
-fn archive_read_file(
+async fn archive_read_file(
     state: State<'_, LocalServerState>,
     rel_path: String,
     max_bytes: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    archive_fs::read_file_preview(&root, &rel_path, max_bytes)
+    tauri::async_runtime::spawn_blocking(move || archive_fs::read_file_preview(&root, &rel_path, max_bytes))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_rename(
+async fn archive_rename(
     state: State<'_, LocalServerState>,
     rel_path: String,
     new_name: String,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    archive_fs::rename_item(&root, &rel_path, &new_name)
+    tauri::async_runtime::spawn_blocking(move || archive_fs::rename_item(&root, &rel_path, &new_name))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn archive_move(
+async fn archive_move(
     state: State<'_, LocalServerState>,
     src_rel_paths: Vec<String>,
     dest_dir_rel_path: String,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let moved = archive_fs::move_items(&root, &src_rel_paths, &dest_dir_rel_path)?;
+    let moved =
+        tauri::async_runtime::spawn_blocking(move || archive_fs::move_items(&root, &src_rel_paths, &dest_dir_rel_path))
+            .await
+            .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "moved": moved }))
 }
 
 #[tauri::command]
-fn archive_trash(state: State<'_, LocalServerState>, rel_paths: Vec<String>) -> Result<serde_json::Value, String> {
+async fn archive_trash(state: State<'_, LocalServerState>, rel_paths: Vec<String>) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let items = archive_fs::trash_items(&root, &rel_paths)?;
+    let items = tauri::async_runtime::spawn_blocking(move || archive_fs::trash_items(&root, &rel_paths))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "items": items }))
 }
 
 #[tauri::command]
-fn archive_list_trash(state: State<'_, LocalServerState>) -> Result<serde_json::Value, String> {
+async fn archive_list_trash(state: State<'_, LocalServerState>) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let items = archive_fs::list_trash(&root)?;
+    let items = tauri::async_runtime::spawn_blocking(move || archive_fs::list_trash(&root))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "items": items }))
 }
 
 #[tauri::command]
-fn archive_restore_trash(state: State<'_, LocalServerState>, ids: Vec<String>) -> Result<serde_json::Value, String> {
+async fn archive_restore_trash(state: State<'_, LocalServerState>, ids: Vec<String>) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let restored = archive_fs::restore_trash_items(&root, &ids)?;
+    let restored = tauri::async_runtime::spawn_blocking(move || archive_fs::restore_trash_items(&root, &ids))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "restored": restored }))
 }
 
 #[tauri::command]
-fn archive_empty_trash(
+async fn archive_empty_trash(
     state: State<'_, LocalServerState>,
     ids: Option<Vec<String>>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    let removed = archive_fs::empty_trash(&root, ids.as_deref())?;
+    let removed = tauri::async_runtime::spawn_blocking(move || archive_fs::empty_trash(&root, ids.as_deref()))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "removed": removed }))
 }
 
 #[tauri::command]
-fn archive_open_in_os(
+async fn archive_open_in_os(
     state: State<'_, LocalServerState>,
     rel_path: Option<String>,
     reveal: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let (root, _) = state.current_archive_dir();
-    archive_fs::open_or_reveal_in_os(&root, rel_path.as_deref().unwrap_or(""), reveal.unwrap_or(false))?;
+    let rel = rel_path.unwrap_or_default();
+    let rev = reveal.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || archive_fs::open_or_reveal_in_os(&root, &rel, rev))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true }))
 }
 
@@ -400,11 +452,17 @@ async fn archive_import_native(
     state: State<'_, LocalServerState>,
     dest_dir_rel_path: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let Some(_picker_guard) = state.try_acquire_picker() else {
+        return Err("系统文件选择窗口已打开，请先完成或取消当前选择".to_string());
+    };
     let (root, _) = state.current_archive_dir();
     let dest = dest_dir_rel_path.unwrap_or_default();
-    let entries = tauri::async_runtime::spawn_blocking(move || archive_fs::import_native_files(&root, &dest))
-        .await
-        .map_err(|e| e.to_string())??;
+    let entries = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = _picker_guard;
+        archive_fs::import_native_files(&root, &dest)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(serde_json::json!({ "ok": true, "entries": entries }))
 }
 

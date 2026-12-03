@@ -149,6 +149,7 @@ async function handleExportExternal() {
       types: activeRequest.types
     });
     if (res.status === 'saved') {
+      window.$message?.success(`已导出：${res.fileName || form.fileName.trim() || activeRequest.suggestedName}`);
       settle({ status: 'exported', fileName: res.fileName });
     }
   } catch (err) {

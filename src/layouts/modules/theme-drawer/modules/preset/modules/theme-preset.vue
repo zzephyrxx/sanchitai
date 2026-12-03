@@ -85,7 +85,10 @@ const applyPreset = (preset: ThemePreset): void => {
   const mergedPreset = defu(preset, themeSettings);
   const { themeScheme, themePreset, grayscale, colourWeakness, layout, watermark, naiveui, ...rest } = mergedPreset;
   themeStore.setThemeScheme(themeScheme);
-  themeStore.setThemePreset(themePreset ?? 'default');
+  themeStore.setThemePreset(themePreset ?? 'default', undefined, {
+    skipTransition: true,
+    preserveCustomColor: true
+  });
   themeStore.setGrayscale(grayscale);
   themeStore.setColourWeakness(colourWeakness);
   themeStore.setThemeLayout(layout.mode);

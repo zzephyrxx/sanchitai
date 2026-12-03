@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue';
 import dayjs from 'dayjs';
+import { normalizeStrictHHMM } from '@/constants/monthly-tasks';
 import { EVENT_CATEGORY_OPTIONS } from '@/constants/sanchitai';
 import { useWorkDataStore } from '@/store/modules/work-data';
 
@@ -15,6 +16,7 @@ export interface EventEditPreset {
   kind?: string;
   location?: string;
   agenda?: string[];
+  monthly_task_id?: string;
   note?: string;
 }
 
@@ -61,6 +63,7 @@ const form = reactive({
   owner: '',
   helper: '',
   agenda: [] as string[],
+  monthly_task_id: undefined as string | undefined,
   note: ''
 });
 
@@ -86,6 +89,7 @@ watch(
         owner: props.event.owner ?? '',
         helper: props.event.helper ?? '',
         agenda: [...(props.event.agenda ?? [])],
+        monthly_task_id: props.event.monthly_task_id,
         note: props.event.note ?? ''
       });
     } else if (props.preset) {
@@ -94,12 +98,13 @@ watch(
         category: props.preset.category ?? '组织生活',
         kind: props.preset.kind ?? '其他',
         date: props.preset.date,
-        start_time: props.preset.start_time,
-        end_time: props.preset.end_time,
+        start_time: normalizeStrictHHMM(props.preset.start_time, '14:00'),
+        end_time: normalizeStrictHHMM(props.preset.end_time, '16:00'),
         location: props.preset.location ?? '',
         owner: '',
         helper: '',
         agenda: props.preset.agenda ? [...props.preset.agenda] : [],
+        monthly_task_id: props.preset.monthly_task_id,
         note: props.preset.note ?? ''
       });
     }
@@ -154,17 +159,21 @@ async function handleSave() {
     return;
   }
 
+  const cleanStart = form.start_time ? normalizeStrictHHMM(form.start_time, '') : '';
+  const cleanEnd = form.end_time ? normalizeStrictHHMM(form.end_time, '') : '';
+
   const payload: Partial<Sct.CalEvent> = {
     title: form.title.trim(),
     category: form.category,
     kind: form.kind,
     date: form.date,
-    start_time: form.start_time,
-    end_time: form.end_time,
+    start_time: cleanStart,
+    end_time: cleanEnd,
     location: form.location.trim() || undefined,
     owner: form.owner || undefined,
     helper: form.helper || undefined,
     agenda: form.agenda.filter(Boolean).length ? form.agenda.filter(Boolean) : undefined,
+    monthly_task_id: form.monthly_task_id || undefined,
     note: form.note.trim() || undefined
   };
 

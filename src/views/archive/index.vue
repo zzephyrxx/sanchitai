@@ -114,11 +114,14 @@ function stopResize() {
   document.body.style.cursor = '';
   window.removeEventListener('pointermove', onResizePointerMove);
   window.removeEventListener('pointerup', stopResize);
+  window.removeEventListener('pointercancel', stopResize);
+  window.removeEventListener('blur', stopResize);
   savePaneWidths(leftWidth.value, rightWidth.value);
 }
 
 function startResize(side: 'left' | 'right', e: PointerEvent) {
   e.preventDefault();
+  stopResize();
   resizingSide.value = side;
   resizeStartX = e.clientX;
   resizeOriginWidth = side === 'left' ? leftWidth.value : rightWidth.value;
@@ -126,6 +129,16 @@ function startResize(side: 'left' | 'right', e: PointerEvent) {
   document.body.style.cursor = 'col-resize';
   window.addEventListener('pointermove', onResizePointerMove);
   window.addEventListener('pointerup', stopResize);
+  window.addEventListener('pointercancel', stopResize);
+  window.addEventListener('blur', stopResize);
+}
+
+function readShowHiddenPref(): boolean {
+  try {
+    return localStorage.getItem(SHOW_HIDDEN_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 function resetPaneWidth(side: 'left' | 'right') {
@@ -152,7 +165,7 @@ const viewStyle = ref<ViewStyle>('list');
 const sortField = ref<SortField>('name');
 const sortOrder = ref<'asc' | 'desc'>('asc');
 const showInspector = ref(true);
-const showHidden = ref(localStorage.getItem(SHOW_HIDDEN_KEY) === '1');
+const showHidden = ref(readShowHiddenPref());
 
 // 选中状态（单选预览 + 多选批量操作）
 const activeEntry = ref<ArchiveEntry | null>(null);
@@ -262,18 +275,65 @@ const sortOptions = [
   { label: '按类型', value: 'ext' }
 ];
 
+const effectiveTargetDir = computed(() =>
+  browseMode.value === 'folder' ? currentPath.value : currentMonthRelPath.value
+);
+
 // ---------------- 数据加载 ----------------
+let treeReqSeq = 0;
+let viewReqSeq = 0;
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingSearchTimer() {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+}
+
+function findTreeNodeByPath(nodes: ArchiveTreeNode[], target: string): ArchiveTreeNode | null {
+  for (const node of nodes) {
+    if (node.relPath === target) return node;
+    if (node.children?.length) {
+      const hit = findTreeNodeByPath(node.children, target);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function replaceTreeNodeChildren(
+  nodes: ArchiveTreeNode[],
+  target: string,
+  children: ArchiveTreeNode[]
+): ArchiveTreeNode[] {
+  return nodes.map(node => {
+    if (node.relPath === target) {
+      return { ...node, children, hasChildren: children.length > 0 };
+    }
+    if (node.children?.length) {
+      return { ...node, children: replaceTreeNodeChildren(node.children, target, children) };
+    }
+    return node;
+  });
+}
+
 async function refreshMetaAndTree() {
   if (!backendAvailable.value) return;
+  treeReqSeq += 1;
+  const seq = treeReqSeq;
   try {
     const [info, tree] = await Promise.all([getArchiveInfo(), getArchiveTree('', 4, showHidden.value)]);
+    if (seq !== treeReqSeq) return;
     archiveInfo.value = info;
     folderTree.value = tree;
     if (tree.some(n => n.relPath === currentPeriodName.value)) {
       expandedTreePaths.value = new Set([...expandedTreePaths.value, currentPeriodName.value]);
     }
   } catch (err) {
-    window.$message?.error(`加载档案柜信息失败：${(err as Error).message}`);
+    if (seq === treeReqSeq) {
+      window.$message?.error(`加载档案柜信息失败：${(err as Error).message}`);
+    }
   }
 }
 
@@ -293,6 +353,10 @@ async function loadFolder(relPath: string, pushHistory = true) {
   backendAvailable.value = isArchiveBackendAvailable();
   if (!backendAvailable.value) return;
 
+  clearPendingSearchTimer();
+  viewReqSeq += 1;
+  const seq = viewReqSeq;
+
   const clean = joinRelPath(relPath);
   browseMode.value = 'folder';
   activeSearchQuery.value = '';
@@ -310,56 +374,79 @@ async function loadFolder(relPath: string, pushHistory = true) {
 
   loading.value = true;
   try {
-    entries.value = await listArchiveDir(clean, showHidden.value);
+    const list = await listArchiveDir(clean, showHidden.value);
+    if (seq !== viewReqSeq) return;
+    entries.value = list;
     if (activeEntry.value) {
       activeEntry.value = entries.value.find(e => e.relPath === activeEntry.value?.relPath) ?? null;
     }
   } catch (err) {
-    if (clean) {
+    if (seq !== viewReqSeq) return;
+    const msg = (err as Error).message || '';
+    if (clean && /路径不存在|not found/i.test(msg)) {
       window.$message?.warning(`目录「${clean}」不存在，已返回根目录`);
       await loadFolder('', false);
     } else {
-      window.$message?.error(`读取目录失败：${(err as Error).message}`);
+      window.$message?.error(`读取目录失败：${msg || '请稍后重试'}`);
     }
   } finally {
-    loading.value = false;
+    if (seq === viewReqSeq) {
+      loading.value = false;
+    }
   }
 }
 
 async function openRecentView() {
   if (!backendAvailable.value) return;
+  clearPendingSearchTimer();
+  viewReqSeq += 1;
+  const seq = viewReqSeq;
   browseMode.value = 'recent';
   selectedPaths.value = new Set();
   activeEntry.value = null;
   loading.value = true;
   try {
-    entries.value = await listRecentArchive(40, showHidden.value);
+    const list = await listRecentArchive(40, showHidden.value);
+    if (seq !== viewReqSeq) return;
+    entries.value = list;
   } catch (err) {
-    window.$message?.error(`加载最近归档失败：${(err as Error).message}`);
+    if (seq === viewReqSeq) {
+      window.$message?.error(`加载最近归档失败：${(err as Error).message}`);
+    }
   } finally {
-    loading.value = false;
+    if (seq === viewReqSeq) {
+      loading.value = false;
+    }
   }
 }
 
 async function openTrashView() {
   if (!backendAvailable.value) return;
+  clearPendingSearchTimer();
+  viewReqSeq += 1;
+  const seq = viewReqSeq;
   browseMode.value = 'trash';
   selectedPaths.value = new Set();
   activeEntry.value = null;
   loading.value = true;
   try {
-    trashEntries.value = await listArchiveTrash();
+    const list = await listArchiveTrash();
+    if (seq !== viewReqSeq) return;
+    trashEntries.value = list;
   } catch (err) {
-    window.$message?.error(`加载回收站失败：${(err as Error).message}`);
+    if (seq === viewReqSeq) {
+      window.$message?.error(`加载回收站失败：${(err as Error).message}`);
+    }
   } finally {
-    loading.value = false;
+    if (seq === viewReqSeq) {
+      loading.value = false;
+    }
   }
 }
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null;
 function handleSearchInput(val: string) {
   searchInput.value = val;
-  if (searchTimer) clearTimeout(searchTimer);
+  clearPendingSearchTimer();
   const q = val.trim();
   if (!q) {
     if (browseMode.value === 'search') {
@@ -374,17 +461,26 @@ function handleSearchInput(val: string) {
 
 async function runSearch(query: string) {
   if (!backendAvailable.value || !query.trim()) return;
+  clearPendingSearchTimer();
+  viewReqSeq += 1;
+  const seq = viewReqSeq;
   browseMode.value = 'search';
   activeSearchQuery.value = query.trim();
   selectedPaths.value = new Set();
   activeEntry.value = null;
   loading.value = true;
   try {
-    entries.value = await searchArchive(activeSearchQuery.value, '', 120, showHidden.value);
+    const list = await searchArchive(activeSearchQuery.value, '', 120, showHidden.value);
+    if (seq !== viewReqSeq) return;
+    entries.value = list;
   } catch (err) {
-    window.$message?.error(`搜索失败：${(err as Error).message}`);
+    if (seq === viewReqSeq) {
+      window.$message?.error(`搜索失败：${(err as Error).message}`);
+    }
   } finally {
-    loading.value = false;
+    if (seq === viewReqSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -413,9 +509,13 @@ function toggleShowHidden() {
 }
 
 async function handleTogglePin(relPath: string) {
-  const nowPinned = await workStore.toggleArchivePinnedFolder(relPath);
-  const label = baseNameOf(relPath) || relPath;
-  window.$message?.success(nowPinned ? `已置顶「${label}」` : `已取消置顶「${label}」`);
+  try {
+    const nowPinned = await workStore.toggleArchivePinnedFolder(relPath);
+    const label = baseNameOf(relPath) || relPath;
+    window.$message?.success(nowPinned ? `已置顶「${label}」` : `已取消置顶「${label}」`);
+  } catch (err) {
+    window.$message?.error(`更新置顶状态失败：${(err as Error).message}`);
+  }
 }
 
 function goBack() {
@@ -435,11 +535,24 @@ function goUp() {
   void loadFolder(parentRelPath(currentPath.value), true);
 }
 
-function toggleTreeExpand(relPath: string) {
+async function toggleTreeExpand(relPath: string) {
   const next = new Set(expandedTreePaths.value);
-  if (next.has(relPath)) next.delete(relPath);
-  else next.add(relPath);
+  const willExpand = !next.has(relPath);
+  if (willExpand) next.add(relPath);
+  else next.delete(relPath);
   expandedTreePaths.value = next;
+
+  if (willExpand && backendAvailable.value) {
+    const node = findTreeNodeByPath(folderTree.value, relPath);
+    if (node && node.hasChildren && node.children.length === 0) {
+      try {
+        const sub = await getArchiveTree(relPath, 3, showHidden.value);
+        folderTree.value = replaceTreeNodeChildren(folderTree.value, relPath, sub);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 }
 
 // ---------------- 选择与条目交互 ----------------
@@ -663,19 +776,69 @@ async function confirmRename() {
   }
 }
 
+const TRASH_META_STASH_KEY = 'sct:archive:trash-meta-stash:v1';
+
+interface TrashedMetaStashItem {
+  originalRelPath: string;
+  links: Sct.ArchiveFileLink[];
+  pinned: string[];
+}
+
+function readTrashMetaStash(): Record<string, TrashedMetaStashItem> {
+  try {
+    const raw = localStorage.getItem(TRASH_META_STASH_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, TrashedMetaStashItem>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTrashMetaStash(map: Record<string, TrashedMetaStashItem>) {
+  try {
+    localStorage.setItem(TRASH_META_STASH_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+function pruneNestedPaths(paths: string[]): string[] {
+  const cleaned = Array.from(new Set(paths.map(p => joinRelPath(p)).filter(Boolean)));
+  cleaned.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length);
+  const kept: string[] = [];
+  for (const p of cleaned) {
+    if (!kept.some(anc => p === anc || p.startsWith(`${anc}/`))) {
+      kept.push(p);
+    }
+  }
+  return kept;
+}
+
+const trashBusy = ref(false);
+
 function openMoveModalFor(paths: string[]) {
-  if (!paths.length) return;
-  moveTargetPaths.value = paths;
+  const pruned = pruneNestedPaths(paths);
+  if (!pruned.length) return;
+  moveTargetPaths.value = pruned;
   moveModalShow.value = true;
 }
 
 async function executeMove(srcPaths: string[], destDir: string) {
-  if (!srcPaths.length) return;
+  const cleanDest = joinRelPath(destDir);
+  const pruned = pruneNestedPaths(srcPaths);
+  if (!pruned.length) return;
+  if (pruned.some(src => cleanDest === src || cleanDest.startsWith(`${src}/`))) {
+    window.$message?.warning('不能移动到自身或其子文件夹中');
+    return;
+  }
+  const effective = pruned.filter(src => parentRelPath(src) !== cleanDest);
+  if (!effective.length) return;
   try {
-    const moved = await moveArchiveItems(srcPaths, destDir);
+    const moved = await moveArchiveItems(effective, cleanDest);
     if (moved.length > 0) {
       await workStore.remapArchiveLinkPaths(moved);
-      window.$message?.success(`已移动 ${moved.length} 项到「${destDir || '根目录'}」`);
+      window.$message?.success(`已移动 ${moved.length} 项到「${cleanDest || '根目录'}」`);
       selectedPaths.value = new Set();
       await refreshCurrentView();
     }
@@ -685,24 +848,46 @@ async function executeMove(srcPaths: string[], destDir: string) {
 }
 
 async function executeTrash(relPaths: string[]) {
-  if (!relPaths.length) return;
+  const pruned = pruneNestedPaths(relPaths);
+  if (!pruned.length || trashBusy.value) return;
+  trashBusy.value = true;
   try {
-    const trashed = await trashArchiveItems(relPaths);
-    await workStore.removeArchiveLinksByPaths(relPaths);
+    const existingLinks = workStore.archiveLinks;
+    const existingPinned = workStore.archiveTemplateConfig.pinnedFolders ?? [];
+    const trashed = await trashArchiveItems(pruned);
+    if (trashed.length > 0) {
+      const stash = readTrashMetaStash();
+      for (const item of trashed) {
+        const orig = joinRelPath(item.originalRelPath);
+        const matchedLinks = existingLinks.filter(l => l.relPath === orig || l.relPath.startsWith(`${orig}/`));
+        const matchedPinned = existingPinned.filter(p => p === orig || p.startsWith(`${orig}/`));
+        if (matchedLinks.length > 0 || matchedPinned.length > 0) {
+          stash[item.id] = { originalRelPath: orig, links: matchedLinks, pinned: matchedPinned };
+        }
+      }
+      writeTrashMetaStash(stash);
+      await workStore.removeArchiveLinksByPaths(trashed.map(t => t.originalRelPath));
+    }
     window.$message?.success(`已移入回收站（${trashed.length} 项），可随时前往回收站还原`);
     selectedPaths.value = new Set();
-    if (activeEntry.value && relPaths.includes(activeEntry.value.relPath)) {
+    if (
+      activeEntry.value &&
+      pruned.some(p => activeEntry.value!.relPath === p || activeEntry.value!.relPath.startsWith(`${p}/`))
+    ) {
       activeEntry.value = null;
     }
     await refreshCurrentView();
   } catch (err) {
     window.$message?.error(`移入回收站失败：${(err as Error).message}`);
+  } finally {
+    trashBusy.value = false;
   }
 }
 
 function confirmTrash(relPaths: string[]) {
-  if (!relPaths.length) return;
-  const names = relPaths.map(p => baseNameOf(p) || p);
+  const pruned = pruneNestedPaths(relPaths);
+  if (!pruned.length) return;
+  const names = pruned.map(p => baseNameOf(p) || p);
   const content =
     names.length === 1
       ? `确定将「${names[0]}」移入档案回收站吗？移入后仍可在左侧回收站随时还原。`
@@ -714,31 +899,98 @@ function confirmTrash(relPaths: string[]) {
       content,
       positiveText: '确认移入回收站',
       negativeText: '取消',
-      onPositiveClick: () => executeTrash(relPaths)
+      onPositiveClick: () => executeTrash(pruned)
     });
   } else {
-    void executeTrash(relPaths);
+    void executeTrash(pruned);
   }
 }
 
 async function handleRestoreTrash(ids: string[]) {
-  if (!ids.length) return;
+  if (!ids.length || trashBusy.value) return;
+  trashBusy.value = true;
   try {
     const restored = await restoreArchiveTrash(ids);
-    window.$message?.success(`已还原 ${restored.length} 项到原目录`);
+    if (restored.length === 0) {
+      window.$message?.warning('未找到可还原的回收站条目');
+    } else {
+      const stash = readTrashMetaStash();
+      const restoredByFrom = new Map(restored.map(r => [joinRelPath(r.from), joinRelPath(r.to)]));
+      const linksToRestore: Omit<Sct.ArchiveFileLink, 'updatedAt'>[] = [];
+      const pinsToRestore: string[] = [];
+      for (const id of ids) {
+        const entry = stash[id];
+        if (!entry) continue;
+        const orig = joinRelPath(entry.originalRelPath);
+        const finalDest = restoredByFrom.get(orig) ?? orig;
+        for (const l of entry.links) {
+          const nextPath =
+            l.relPath === orig
+              ? finalDest
+              : l.relPath.startsWith(`${orig}/`)
+                ? `${finalDest}${l.relPath.slice(orig.length)}`
+                : l.relPath;
+          linksToRestore.push({ ...l, relPath: nextPath });
+        }
+        for (const p of entry.pinned) {
+          const nextPin = p === orig ? finalDest : p.startsWith(`${orig}/`) ? `${finalDest}${p.slice(orig.length)}` : p;
+          pinsToRestore.push(nextPin);
+        }
+        delete stash[id];
+      }
+      writeTrashMetaStash(stash);
+      for (const link of linksToRestore) {
+        await workStore.upsertArchiveLink(link).catch(() => {});
+      }
+      if (pinsToRestore.length > 0) {
+        const currentPinned = new Set(workStore.archiveTemplateConfig.pinnedFolders ?? []);
+        let changed = false;
+        for (const p of pinsToRestore) {
+          if (!currentPinned.has(p)) {
+            currentPinned.add(p);
+            changed = true;
+          }
+        }
+        if (changed) {
+          await workStore
+            .saveArchiveTemplateConfig({
+              ...workStore.archiveTemplateConfig,
+              pinnedFolders: Array.from(currentPinned)
+            })
+            .catch(() => {});
+        }
+      }
+      window.$message?.success(`已还原 ${restored.length} 项到原目录`);
+    }
     await refreshCurrentView();
   } catch (err) {
     window.$message?.error(`还原失败：${(err as Error).message}`);
+  } finally {
+    trashBusy.value = false;
   }
 }
 
 async function handleEmptyTrash(ids?: string[]) {
+  if (trashBusy.value) return;
+  if (Array.isArray(ids) && ids.length === 0) return;
+  trashBusy.value = true;
   try {
     const count = await emptyArchiveTrash(ids);
+    const stash = readTrashMetaStash();
+    if (!ids) {
+      writeTrashMetaStash({});
+    } else {
+      for (const id of ids) {
+        delete stash[id];
+      }
+      writeTrashMetaStash(stash);
+    }
     window.$message?.success(`已彻底清理 ${count} 项`);
     await refreshCurrentView();
   } catch (err) {
     window.$message?.error(`清理回收站失败：${(err as Error).message}`);
+  } finally {
+    trashBusy.value = false;
   }
 }
 
@@ -786,8 +1038,13 @@ function onFolderDrop(e: DragEvent, folderRelPath: string) {
   e.stopPropagation();
   try {
     const paths = JSON.parse(raw) as string[];
-    if (Array.isArray(paths) && paths.length > 0 && !paths.includes(folderRelPath)) {
-      void executeMove(paths, folderRelPath);
+    const cleanTarget = joinRelPath(folderRelPath);
+    if (Array.isArray(paths) && paths.length > 0) {
+      if (paths.some(p => cleanTarget === joinRelPath(p) || cleanTarget.startsWith(`${joinRelPath(p)}/`))) {
+        window.$message?.warning('不能移动到自身或其子文件夹中');
+        return;
+      }
+      void executeMove(paths, cleanTarget);
     }
   } catch {
     /* ignore */
@@ -795,6 +1052,7 @@ function onFolderDrop(e: DragEvent, folderRelPath: string) {
 }
 
 function onCanvasDragOver(e: DragEvent) {
+  if (browseMode.value === 'trash') return;
   if (e.dataTransfer?.types.includes('Files')) {
     e.preventDefault();
     externalDragOver.value = true;
@@ -810,6 +1068,7 @@ function onCanvasDragLeave(e: DragEvent) {
 
 function onCanvasDrop(e: DragEvent) {
   externalDragOver.value = false;
+  if (browseMode.value === 'trash') return;
   if (e.dataTransfer?.files?.length) {
     e.preventDefault();
     void handleImportBrowserFiles(e.dataTransfer.files);
@@ -878,13 +1137,17 @@ function handleContextMenuSelect(key: string) {
 
 // ---------------- 快捷键（空格预览 / F2 重命名 / Backspace 返回上级 / Delete 删除确认） ----------------
 function handleKeyDown(e: KeyboardEvent) {
-  const tag = (e.target as HTMLElement | null)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  const targetEl = e.target instanceof Element ? e.target : null;
+  const tag = targetEl?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || (targetEl instanceof HTMLElement && targetEl.isContentEditable)) {
     return;
   }
   if (mkdirModal.show || newFileModal.show || renameModal.show || settingsShow.value || moveModalShow.value) return;
+  if (document.querySelector('.n-modal-mask, .n-dialog')) return;
 
   if (e.code === 'Space' && activeEntry.value) {
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT') return;
     e.preventDefault();
     showInspector.value = !showInspector.value;
   } else if (e.key === 'F2' && activeEntry.value && browseMode.value !== 'trash') {
@@ -1658,12 +1921,12 @@ const mkdirMenuOptions: DropdownOption[] = [
 
         <!-- 外部文件拖入浮层 -->
         <div
-          v-if="externalDragOver && backendAvailable"
+          v-if="externalDragOver && backendAvailable && browseMode !== 'trash'"
           class="pointer-events-none absolute inset-12px z-20 flex flex-col items-center justify-center gap-8px rounded-10px border-2 border-dashed border-[var(--sct-ink)] bg-[var(--sct-container)]/92 backdrop-blur-sm"
         >
           <SvgIcon icon="lucide:upload-cloud" class="text-38px text-[var(--sct-ink)]" />
           <div class="text-15px font-bold text-[var(--sct-ink)]">
-            松手即可导入到「{{ currentPath || '档案柜根目录' }}」
+            松手即可导入到「{{ effectiveTargetDir || '档案柜根目录' }}」
           </div>
         </div>
 
@@ -1714,7 +1977,7 @@ const mkdirMenuOptions: DropdownOption[] = [
       <div class="flex flex-col gap-12px">
         <div class="text-12px text-[var(--sct-muted)]">
           保存位置：
-          <span class="font-mono font-semibold text-[var(--sct-ink)]">{{ currentPath || '档案柜根目录' }}</span>
+          <span class="font-mono font-semibold text-[var(--sct-ink)]">{{ effectiveTargetDir || '档案柜根目录' }}</span>
         </div>
 
         <div class="grid grid-cols-1 gap-8px sm:grid-cols-2">

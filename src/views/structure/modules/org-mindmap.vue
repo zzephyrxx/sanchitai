@@ -20,7 +20,7 @@ const emit = defineEmits<{
   addGroup: [];
   renameGroup: [groupName: string];
   deleteGroup: [groupName: string];
-  commitGroupEdits: [updates: Array<{ memberId: string; group: string }>];
+  commitGroupEdits: [updates: Array<{ memberId: string; group: string }>, onDone: (ok: boolean) => void];
 }>();
 
 const direction = ref<'horizontal' | 'vertical'>('horizontal');
@@ -119,12 +119,19 @@ function finishGroupEditMode() {
       updates.push({ memberId: m.id, group: next });
     }
   }
-  editGroupsMode.value = false;
-  stagedMemberGroups.value = {};
-  groupUndoStack.value = [];
-  if (updates.length > 0) {
-    emit('commitGroupEdits', updates);
+  if (updates.length === 0) {
+    editGroupsMode.value = false;
+    stagedMemberGroups.value = {};
+    groupUndoStack.value = [];
+    return;
   }
+  emit('commitGroupEdits', updates, ok => {
+    if (ok) {
+      editGroupsMode.value = false;
+      stagedMemberGroups.value = {};
+      groupUndoStack.value = [];
+    }
+  });
 }
 
 function stageMemberMove(memberId: string, targetGroupName: string) {
@@ -189,9 +196,18 @@ watch(hasAnyPartyGroups, has => {
   }
 });
 
+watch(showGroups, visible => {
+  if (!visible && editGroupsMode.value) {
+    cleanupGroupDrag();
+    editGroupsMode.value = false;
+    stagedMemberGroups.value = {};
+    groupUndoStack.value = [];
+  }
+});
+
 // 编辑模式下支持 Ctrl/Cmd + Z 撤回一步
 function onEditModeKeydown(e: KeyboardEvent) {
-  if (!editGroupsMode.value) return;
+  if (!editGroupsMode.value || !showGroups.value) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -336,19 +352,33 @@ function measureEdges() {
       });
     }
 
-    // 2. 副书记 -> 各委员（单副书记从其出口出发，多副书记取首节点/中心汇聚出口）
+    // 2. 副书记 -> 各委员（单副书记从其出口出发；多副书记先由各副书记出口汇入共享汇流点再分叉连向各委员）
     if (memberSlots.value.length > 0) {
       const depOuts = deputySlots.value
-        .map(dep => getAnchor(`slot-${dep.id}`, 'start'))
-        .filter((p): p is { x: number; y: number } => Boolean(p));
+        .map(dep => ({ id: dep.id, pt: getAnchor(`slot-${dep.id}`, 'start') }))
+        .filter((item): item is { id: string; pt: { x: number; y: number } } => Boolean(item.pt));
       if (depOuts.length > 0) {
-        const origin =
-          depOuts.length === 1
-            ? depOuts[0]
-            : {
-                x: depOuts.reduce((s, p) => s + p.x, 0) / depOuts.length,
-                y: depOuts.reduce((s, p) => s + p.y, 0) / depOuts.length
-              };
+        let origin: { x: number; y: number };
+        if (depOuts.length === 1) {
+          origin = depOuts[0].pt;
+        } else {
+          const avgX = depOuts.reduce((s, item) => s + item.pt.x, 0) / depOuts.length;
+          const avgY = depOuts.reduce((s, item) => s + item.pt.y, 0) / depOuts.length;
+          origin =
+            direction.value === 'horizontal'
+              ? { x: Math.max(...depOuts.map(item => item.pt.x)) + 16, y: avgY }
+              : { x: avgX, y: Math.max(...depOuts.map(item => item.pt.y)) + 14 };
+          depOuts.forEach(item => {
+            nextEdges.push({
+              id: `e-dep-bus-${item.id}`,
+              d: buildBezier(item.pt.x, item.pt.y, origin.x, origin.y, direction.value),
+              x1: item.pt.x,
+              y1: item.pt.y,
+              x2: origin.x,
+              y2: origin.y
+            });
+          });
+        }
         memberSlots.value.forEach(slot => {
           const target = getAnchor(`slot-${slot.id}`, 'end');
           if (target) {

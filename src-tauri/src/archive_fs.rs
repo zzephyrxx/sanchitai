@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::local_server::{
@@ -15,10 +17,16 @@ const TRASH_DIR_NAME: &str = ".sct-trash";
 const TRASH_INDEX_NAME: &str = "index.json";
 const DEFAULT_PREVIEW_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WRITE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SCAN_VISITS: usize = 5000;
 const MAX_SEARCH_DEPTH: usize = 10;
 
 static TRASH_SEQ: AtomicU64 = AtomicU64::new(1);
+static TRASH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn trash_mutex() -> &'static Mutex<()> {
+    TRASH_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,7 +90,8 @@ fn sys_time_to_millis(t: std::io::Result<SystemTime>) -> u64 {
 }
 
 fn is_always_hidden(name: &str) -> bool {
-    name == TRASH_DIR_NAME || name.starts_with(".sct-")
+    let lower = name.to_ascii_lowercase();
+    lower == TRASH_DIR_NAME || lower.starts_with(".sct-")
 }
 
 fn is_user_hidden(name: &str) -> bool {
@@ -96,7 +105,7 @@ fn is_entry_hidden(name: &str, path: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::fs::MetadataExt;
-        if let Ok(meta) = fs::metadata(path) {
+        if let Ok(meta) = fs::symlink_metadata(path) {
             const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
             return (meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN) != 0;
         }
@@ -168,7 +177,7 @@ pub fn validate_segment(seg: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return Err("名称不能为空或为保留目录名".to_string());
     }
-    if trimmed == TRASH_DIR_NAME || trimmed.starts_with(".sct-") {
+    if is_always_hidden(trimmed) {
         return Err("不能使用系统保留名称".to_string());
     }
     if trimmed.chars().any(|c| {
@@ -181,10 +190,34 @@ pub fn validate_segment(seg: &str) -> Result<String, String> {
     if clean.is_empty() {
         return Err("名称不能仅由点号或空格组成".to_string());
     }
+    if is_always_hidden(clean) {
+        return Err("不能使用系统保留名称".to_string());
+    }
     if is_windows_reserved_name(clean) {
         return Err("名称不能使用 Windows 系统保留设备名 (CON/PRN/AUX/NUL/COM/LPT)".to_string());
     }
     Ok(clean.to_string())
+}
+
+/// 查找既有磁盘条目时的路径段校验：不静默裁切首尾空格/尾点，同时严格禁止越界、控制字符与 `.sct-*` 系统目录
+fn validate_lookup_segment(seg: &str) -> Result<String, String> {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.trim().is_empty() {
+        return Err("名称不能为空或为保留目录名".to_string());
+    }
+    if is_always_hidden(seg) || is_always_hidden(seg.trim()) {
+        return Err("不能访问系统保留目录或文件".to_string());
+    }
+    if seg.chars().any(|c| {
+        (c as u32) < 32
+            || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err("路径包含非法字符".to_string());
+    }
+    let clean = seg.trim().trim_end_matches(['.', ' ']);
+    if clean.is_empty() || is_windows_reserved_name(clean) {
+        return Err("路径包含非法或系统保留名称".to_string());
+    }
+    Ok(seg.to_string())
 }
 
 fn sanitize_filename_segment(raw: &str) -> String {
@@ -202,15 +235,55 @@ fn sanitize_filename_segment(raw: &str) -> String {
     let trimmed = filtered.trim().trim_end_matches(['.', ' ']);
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         "未命名".to_string()
-    } else if is_windows_reserved_name(trimmed) {
+    } else if is_windows_reserved_name(trimmed) || is_always_hidden(trimmed) {
         format!("_{trimmed}")
     } else {
         trimmed.to_string()
     }
 }
 
-/// 解析并校验相对路径（严格限定在 root 目录内，禁止路径穿越）
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn path_has_reserved_sct_component(root_canon: &Path, candidate: &Path) -> bool {
+    let rel = candidate.strip_prefix(root_canon).unwrap_or(candidate);
+    rel.components().any(|c| match c {
+        Component::Normal(os) => is_always_hidden(&os.to_string_lossy()),
+        _ => false,
+    })
+}
+
+/// 解析并校验相对路径（用于查找既有路径：严格限定在 root 目录内，禁止路径穿越与 `.sct-*`）
 pub fn parse_rel_segments(rel_path: &str) -> Result<Vec<String>, String> {
+    let normalized = rel_path.replace('\\', "/");
+    let trimmed_outer = normalized.trim();
+    if trimmed_outer.is_empty() || trimmed_outer == "/" {
+        return Ok(Vec::new());
+    }
+    if normalized.starts_with('/') {
+        return Err("不允许绝对路径".to_string());
+    }
+    let mut segments = Vec::new();
+    for raw_seg in normalized.split('/') {
+        if raw_seg.is_empty() {
+            continue;
+        }
+        let valid = validate_lookup_segment(raw_seg)?;
+        segments.push(valid);
+    }
+    Ok(segments)
+}
+
+/// 解析新建/写入相对路径（对每段执行新建文件名规则清洗与校验）
+fn parse_new_rel_segments(rel_path: &str) -> Result<Vec<String>, String> {
     let normalized = rel_path.trim().replace('\\', "/");
     if normalized.is_empty() || normalized == "/" {
         return Ok(Vec::new());
@@ -261,21 +334,49 @@ fn resolve_existing_safe(root: &Path, rel_path: &str) -> Result<(PathBuf, PathBu
         return Err(format!("路径不存在: {rel_path}"));
     }
     let target_canon = fs::canonicalize(&full).map_err(|e| format!("无法访问目标路径: {e}"))?;
-    if !target_canon.starts_with(&root_canon) {
+    if !target_canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &target_canon) {
         return Err("安全拦截：目标路径超出档案根目录范围".to_string());
     }
     Ok((root_canon, target_canon))
 }
 
-fn resolve_target_safe(root: &Path, rel_path: &str) -> Result<(PathBuf, PathBuf), String> {
+/// 保留末尾符号链接本身（不解引用最终条目），供重命名/移动/移入回收站安全操作
+fn resolve_link_safe(root: &Path, rel_path: &str) -> Result<(PathBuf, PathBuf), String> {
     let root_canon = ensure_root_canon(root)?;
     let segments = parse_rel_segments(rel_path)?;
+    if segments.is_empty() {
+        return Ok((root_canon.clone(), root_canon));
+    }
+    let mut parent = root_canon.clone();
+    for seg in &segments[..segments.len() - 1] {
+        parent.push(seg);
+    }
+    let parent_canon = fs::canonicalize(&parent).map_err(|_| format!("路径不存在: {rel_path}"))?;
+    if !parent_canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &parent_canon) {
+        return Err("安全拦截：目标路径超出档案根目录范围".to_string());
+    }
+    let last_seg = &segments[segments.len() - 1];
+    let target = parent_canon.join(last_seg);
+    let meta = fs::symlink_metadata(&target).map_err(|_| format!("路径不存在: {rel_path}"))?;
+    if !meta.file_type().is_symlink() {
+        let canon = fs::canonicalize(&target).map_err(|e| format!("无法访问目标路径: {e}"))?;
+        if !canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &canon) {
+            return Err("安全拦截：目标路径超出档案根目录范围".to_string());
+        }
+        return Ok((root_canon, canon));
+    }
+    Ok((root_canon, target))
+}
+
+fn resolve_target_safe(root: &Path, rel_path: &str) -> Result<(PathBuf, PathBuf), String> {
+    let root_canon = ensure_root_canon(root)?;
+    let segments = parse_new_rel_segments(rel_path)?;
     let mut current = root_canon.clone();
     for seg in &segments {
         current.push(seg);
-        if current.exists() {
+        if fs::symlink_metadata(&current).is_ok() {
             let canon = fs::canonicalize(&current).map_err(|e| format!("无法校验路径: {e}"))?;
-            if !canon.starts_with(&root_canon) {
+            if !canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &canon) {
                 return Err("安全拦截：路径超出档案根目录范围".to_string());
             }
         }
@@ -412,9 +513,12 @@ fn dir_size_bounded(path: &Path, remaining: &mut usize) -> u64 {
         return 0;
     }
     *remaining -= 1;
-    let Ok(meta) = fs::metadata(path) else {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
     if meta.is_file() {
         return meta.len();
     }
@@ -426,9 +530,25 @@ fn dir_size_bounded(path: &Path, remaining: &mut usize) -> u64 {
         if *remaining == 0 {
             break;
         }
+        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
+            continue;
+        }
         sum = sum.saturating_add(dir_size_bounded(&entry.path(), remaining));
     }
     sum
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    match err.raw_os_error() {
+        #[cfg(unix)]
+        Some(18) => true, // EXDEV
+        #[cfg(target_os = "windows")]
+        Some(17) => true, // ERROR_NOT_SAME_DEVICE
+        _ => false,
+    }
 }
 
 fn move_path_safely(src: &Path, dst: &Path) -> Result<(), String> {
@@ -438,13 +558,29 @@ fn move_path_safely(src: &Path, dst: &Path) -> Result<(), String> {
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(rename_err) => {
-            if src.is_dir() {
-                copy_dir_recursive(src, dst)?;
-                fs::remove_dir_all(src).map_err(|e| format!("清理原目录失败: {e}"))?;
+            if !is_cross_device_error(&rename_err) {
+                return Err(format!("移动失败（请确认文件未被其他程序占用）: {rename_err}"));
+            }
+            let meta = fs::symlink_metadata(src).map_err(|e| format!("读取源文件状态失败: {e}"))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!("跨卷移动不支持符号链接: {rename_err}"));
+            }
+            if meta.is_dir() {
+                if let Err(e) = copy_dir_recursive(src, dst) {
+                    let _ = fs::remove_dir_all(dst);
+                    return Err(e);
+                }
+                if let Err(e) = fs::remove_dir_all(src) {
+                    let _ = fs::remove_dir_all(dst);
+                    return Err(format!("清理原目录失败: {e}"));
+                }
                 Ok(())
-            } else if src.is_file() {
+            } else if meta.is_file() {
                 fs::copy(src, dst).map_err(|e| format!("移动文件失败: {e} ({rename_err})"))?;
-                fs::remove_file(src).map_err(|e| format!("清理原文件失败: {e}"))?;
+                if let Err(e) = fs::remove_file(src) {
+                    let _ = fs::remove_file(dst);
+                    return Err(format!("清理原文件失败: {e}"));
+                }
                 Ok(())
             } else {
                 Err(format!("移动失败: {rename_err}"))
@@ -463,19 +599,95 @@ fn trash_index_path(root_canon: &Path) -> PathBuf {
     trash_dir(root_canon).join(TRASH_INDEX_NAME)
 }
 
-fn read_trash_index(root_canon: &Path) -> Vec<TrashEntry> {
+fn read_trash_index_strict(root_canon: &Path) -> Result<Vec<TrashEntry>, String> {
     let path = trash_index_path(root_canon);
-    let Ok(text) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<TrashEntry>>(&text).unwrap_or_default()
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取回收站索引失败: {e}"))?;
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    match serde_json::from_str::<Vec<TrashEntry>>(&text) {
+        Ok(items) => Ok(items),
+        Err(err) => {
+            let backup = trash_dir(root_canon).join(format!("index.json.corrupt-{}", now_millis()));
+            let _ = fs::copy(&path, &backup);
+            Err(format!("回收站索引文件已损坏（已备份原索引）: {err}"))
+        }
+    }
+}
+
+fn read_trash_index_lossy(root_canon: &Path) -> Vec<TrashEntry> {
+    read_trash_index_strict(root_canon).unwrap_or_default()
 }
 
 fn write_trash_index(root_canon: &Path, items: &[TrashEntry]) -> Result<(), String> {
     let dir = trash_dir(root_canon);
     fs::create_dir_all(&dir).map_err(|e| format!("创建回收站目录失败: {e}"))?;
     let bytes = serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?;
-    atomic_write_file(&dir, &trash_index_path(root_canon), "index.json.tmp", &bytes)
+    let tmp_name = format!(
+        "index-{}-{}.tmp",
+        now_millis(),
+        TRASH_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    atomic_write_file(&dir, &trash_index_path(root_canon), &tmp_name, &bytes)
+}
+
+/// 严格校验 `.sct-trash/index.json` 中的 `trashEntryName`：
+/// 必须是单段普通文件名、不能含路径分隔符/盘符/`..`，且解析后严格位于 `t_dir` 直接子级且非符号链接
+fn resolve_trash_entry_safe(t_dir: &Path, trash_entry_name: &str) -> Result<PathBuf, String> {
+    if trash_entry_name.is_empty()
+        || trash_entry_name == "."
+        || trash_entry_name == ".."
+        || trash_entry_name.contains('/')
+        || trash_entry_name.contains('\\')
+        || trash_entry_name.chars().any(|c| (c as u32) < 32)
+    {
+        return Err("安全拦截：回收站条目名称非法".to_string());
+    }
+    let mut comps = Path::new(trash_entry_name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => {}
+        _ => return Err("安全拦截：回收站条目路径非法".to_string()),
+    }
+    let t_dir_canon = fs::canonicalize(t_dir).unwrap_or_else(|_| t_dir.to_path_buf());
+    let candidate = t_dir_canon.join(trash_entry_name);
+    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() {
+            return Err("安全拦截：回收站条目不允许为符号链接".to_string());
+        }
+        if let Ok(cand_canon) = fs::canonicalize(&candidate) {
+            if !cand_canon.starts_with(&t_dir_canon) || cand_canon == t_dir_canon {
+                return Err("安全拦截：回收站条目超出回收站目录范围".to_string());
+            }
+        }
+    }
+    Ok(candidate)
+}
+
+/// 去除被父目录已包含的子路径，避免批量移动/移入回收站时父移走后子路径报错
+fn prune_nested_rel_paths(rel_paths: &[String]) -> Result<Vec<String>, String> {
+    let mut normalized: Vec<String> = Vec::with_capacity(rel_paths.len());
+    for raw in rel_paths {
+        let segs = parse_rel_segments(raw)?;
+        normalized.push(segments_to_rel(&segs));
+    }
+    normalized.sort_by_key(|p| (p.matches('/').count(), p.len()));
+    let mut kept: Vec<String> = Vec::new();
+    for p in normalized {
+        if p.is_empty() {
+            kept.push(p);
+            continue;
+        }
+        let covered = kept.iter().any(|anc| {
+            !anc.is_empty() && (p == *anc || p.starts_with(&format!("{anc}/")))
+        });
+        if !covered {
+            kept.push(p);
+        }
+    }
+    Ok(kept)
 }
 
 // ---------------- Public Archive Operations ----------------
@@ -487,13 +699,19 @@ pub fn get_archive_info(root: &Path, default_root: &Path, is_custom: bool) -> se
     let mut trash_count: usize = 0;
 
     if let Ok(root_canon) = ensure_root_canon(root) {
-        let trash = read_trash_index(&root_canon);
+        let trash = {
+            let _lock = trash_mutex().lock();
+            read_trash_index_lossy(&root_canon)
+        };
         trash_count = trash.len();
         let mut visits = 0usize;
         let mut stack: Vec<(PathBuf, usize)> = vec![(root_canon, 0)];
         while let Some((dir, depth)) = stack.pop() {
-            if depth > MAX_SEARCH_DEPTH || visits >= MAX_SCAN_VISITS {
+            if visits >= MAX_SCAN_VISITS {
                 break;
+            }
+            if depth > MAX_SEARCH_DEPTH {
+                continue;
             }
             let Ok(rd) = fs::read_dir(&dir) else {
                 continue;
@@ -503,15 +721,23 @@ pub fn get_archive_info(root: &Path, default_root: &Path, is_custom: bool) -> se
                     break;
                 }
                 visits += 1;
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let p = entry.path();
                 if should_skip_entry(&name, &p, false) {
                     continue;
                 }
-                if p.is_dir() {
+                if ft.is_dir() {
                     total_dirs += 1;
-                    stack.push((p, depth + 1));
-                } else if p.is_file() {
+                    if depth < MAX_SEARCH_DEPTH {
+                        stack.push((p, depth + 1));
+                    }
+                } else if ft.is_file() {
                     total_files += 1;
                 }
             }
@@ -538,10 +764,21 @@ pub fn list_dir(root: &Path, rel_path: &str, show_hidden: bool) -> Result<Vec<Ar
     let mut entries = Vec::new();
     let rd = fs::read_dir(&dir_path).map_err(|e| format!("读取目录失败: {e}"))?;
     for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let p = entry.path();
         if should_skip_entry(&name, &p, show_hidden) {
             continue;
+        }
+        if ft.is_symlink() {
+            let Ok(canon) = fs::canonicalize(&p) else {
+                continue;
+            };
+            if !canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &canon) {
+                continue;
+            }
         }
         if let Ok(item) = build_entry(&root_canon, &p, true, show_hidden) {
             entries.push(item);
@@ -561,8 +798,9 @@ fn build_tree_recursive(
     depth: usize,
     max_depth: usize,
     show_hidden: bool,
+    visits: &mut usize,
 ) -> Vec<ArchiveTreeNode> {
-    if depth >= max_depth {
+    if depth >= max_depth || *visits >= MAX_SCAN_VISITS {
         return Vec::new();
     }
     let Ok(rd) = fs::read_dir(dir) else {
@@ -570,29 +808,48 @@ fn build_tree_recursive(
     };
     let mut nodes = Vec::new();
     for entry in rd.flatten() {
+        if *visits >= MAX_SCAN_VISITS {
+            break;
+        }
+        *visits += 1;
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_dir() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let p = entry.path();
         if should_skip_entry(&name, &p, show_hidden) {
             continue;
         }
-        if !p.is_dir() {
-            continue;
-        }
         let is_hidden = is_entry_hidden(&name, &p);
         let rel_path = path_to_rel(root_canon, &p);
-        let children = build_tree_recursive(root_canon, &p, depth + 1, max_depth, show_hidden);
+        let children = if depth + 1 < max_depth {
+            build_tree_recursive(root_canon, &p, depth + 1, max_depth, show_hidden, visits)
+        } else {
+            Vec::new()
+        };
         let has_children = if !children.is_empty() {
             true
-        } else {
+        } else if depth + 1 >= max_depth {
             fs::read_dir(&p).ok().is_some_and(|mut sub| {
                 sub.any(|e| {
                     e.ok().is_some_and(|de| {
+                        let Ok(sft) = de.file_type() else {
+                            return false;
+                        };
+                        if sft.is_symlink() || !sft.is_dir() {
+                            return false;
+                        }
                         let n = de.file_name().to_string_lossy().into_owned();
                         let dp = de.path();
-                        !should_skip_entry(&n, &dp, show_hidden) && dp.is_dir()
+                        !should_skip_entry(&n, &dp, show_hidden)
                     })
                 })
             })
+        } else {
+            false
         };
         nodes.push(ArchiveTreeNode {
             name,
@@ -617,7 +874,15 @@ pub fn get_tree(
         return Err("目标不是文件夹".to_string());
     }
     let capped = max_depth.clamp(1, 6);
-    Ok(build_tree_recursive(&root_canon, &start_dir, 0, capped, show_hidden))
+    let mut visits = 0usize;
+    Ok(build_tree_recursive(
+        &root_canon,
+        &start_dir,
+        0,
+        capped,
+        show_hidden,
+        &mut visits,
+    ))
 }
 
 pub fn search_entries(
@@ -638,8 +903,11 @@ pub fn search_entries(
     let mut stack: Vec<(PathBuf, usize)> = vec![(start_dir, 0)];
 
     while let Some((dir, depth)) = stack.pop() {
-        if depth > MAX_SEARCH_DEPTH || visits >= MAX_SCAN_VISITS || results.len() >= max_results {
+        if visits >= MAX_SCAN_VISITS || results.len() >= max_results {
             break;
+        }
+        if depth > MAX_SEARCH_DEPTH {
+            continue;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
             continue;
@@ -649,6 +917,12 @@ pub fn search_entries(
                 break;
             }
             visits += 1;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let p = entry.path();
             if should_skip_entry(&name, &p, show_hidden) {
@@ -659,7 +933,7 @@ pub fn search_entries(
                     results.push(item);
                 }
             }
-            if p.is_dir() {
+            if ft.is_dir() && depth < MAX_SEARCH_DEPTH {
                 stack.push((p, depth + 1));
             }
         }
@@ -681,8 +955,11 @@ pub fn list_recent_files(root: &Path, limit: usize, show_hidden: bool) -> Result
     let mut stack: Vec<(PathBuf, usize)> = vec![(root_canon.clone(), 0)];
 
     while let Some((dir, depth)) = stack.pop() {
-        if depth > 8 || visits >= MAX_SCAN_VISITS {
+        if visits >= MAX_SCAN_VISITS {
             break;
+        }
+        if depth > 8 {
+            continue;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
             continue;
@@ -692,14 +969,22 @@ pub fn list_recent_files(root: &Path, limit: usize, show_hidden: bool) -> Result
                 break;
             }
             visits += 1;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             let p = entry.path();
             if should_skip_entry(&name, &p, show_hidden) {
                 continue;
             }
-            if p.is_dir() {
-                stack.push((p, depth + 1));
-            } else if p.is_file() {
+            if ft.is_dir() {
+                if depth < 8 {
+                    stack.push((p, depth + 1));
+                }
+            } else if ft.is_file() {
                 if let Ok(item) = build_entry(&root_canon, &p, false, show_hidden) {
                     files.push(item);
                 }
@@ -713,7 +998,7 @@ pub fn list_recent_files(root: &Path, limit: usize, show_hidden: bool) -> Result
 }
 
 pub fn create_dir(root: &Path, rel_path: &str) -> Result<ArchiveEntry, String> {
-    let segments = parse_rel_segments(rel_path)?;
+    let segments = parse_new_rel_segments(rel_path)?;
     if segments.is_empty() {
         return Err("目录路径不能为空".to_string());
     }
@@ -732,11 +1017,17 @@ pub fn write_file_base64(
     base64_data: &str,
     conflict_mode: &str,
 ) -> Result<ArchiveEntry, String> {
-    let segments = parse_rel_segments(rel_path)?;
+    let segments = parse_new_rel_segments(rel_path)?;
     if segments.is_empty() {
         return Err("文件路径不能为空".to_string());
     }
+    if base64_data.len() > (MAX_WRITE_BYTES / 3 + 2) * 4 {
+        return Err("写入文件过大（单次上限 64 MB）".to_string());
+    }
     let bytes = decode_base64(base64_data)?;
+    if bytes.len() > MAX_WRITE_BYTES {
+        return Err("写入文件过大（单次上限 64 MB）".to_string());
+    }
     let (root_canon, desired_target) = resolve_target_safe(root, &segments_to_rel(&segments))?;
     let parent = desired_target
         .parent()
@@ -744,7 +1035,7 @@ pub fn write_file_base64(
     fs::create_dir_all(parent).map_err(|e| format!("创建上级目录失败: {e}"))?;
 
     let parent_canon = fs::canonicalize(parent).map_err(|e| format!("校验目录失败: {e}"))?;
-    if !parent_canon.starts_with(&root_canon) {
+    if !parent_canon.starts_with(&root_canon) || path_has_reserved_sct_component(&root_canon, &parent_canon) {
         return Err("安全拦截：目标目录超出档案根目录".to_string());
     }
 
@@ -783,18 +1074,37 @@ pub fn read_file_preview(root: &Path, rel_path: &str, max_bytes: Option<u64>) ->
         return Err("只能预览文件，不能预览文件夹".to_string());
     }
     let entry = build_entry(&root_canon, &target, false, false)?;
-    let limit = max_bytes.unwrap_or(DEFAULT_PREVIEW_MAX_BYTES).min(45 * 1024 * 1024);
-    if entry.size > limit {
+    let is_text = is_text_ext(&entry.ext);
+    let requested_limit = max_bytes.unwrap_or(DEFAULT_PREVIEW_MAX_BYTES).min(45 * 1024 * 1024);
+    let effective_limit = if is_text {
+        requested_limit.min(MAX_TEXT_PREVIEW_BYTES)
+    } else {
+        requested_limit
+    };
+    if entry.size > effective_limit {
         return Ok(serde_json::json!({
             "ok": true,
             "tooLarge": true,
             "entry": entry,
-            "maxBytes": limit
+            "maxBytes": effective_limit
         }));
     }
 
-    let raw = fs::read(&target).map_err(|e| format!("读取文件失败: {e}"))?;
-    let text = if is_text_ext(&entry.ext) && entry.size <= MAX_TEXT_PREVIEW_BYTES {
+    let file = fs::File::open(&target).map_err(|e| format!("读取文件失败: {e}"))?;
+    let mut raw = Vec::new();
+    file.take(effective_limit.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("读取文件失败: {e}"))?;
+    if (raw.len() as u64) > effective_limit {
+        return Ok(serde_json::json!({
+            "ok": true,
+            "tooLarge": true,
+            "entry": entry,
+            "maxBytes": effective_limit
+        }));
+    }
+
+    let text = if is_text {
         Some(String::from_utf8_lossy(&raw).into_owned())
     } else {
         None
@@ -816,7 +1126,7 @@ pub fn read_file_preview(root: &Path, rel_path: &str, max_bytes: Option<u64>) ->
 
 pub fn rename_item(root: &Path, rel_path: &str, new_name: &str) -> Result<serde_json::Value, String> {
     let clean_new = validate_segment(new_name)?;
-    let (root_canon, src) = resolve_existing_safe(root, rel_path)?;
+    let (root_canon, src) = resolve_link_safe(root, rel_path)?;
     if src == root_canon {
         return Err("不能重命名档案根目录".to_string());
     }
@@ -838,11 +1148,16 @@ pub fn rename_item(root: &Path, rel_path: &str, new_name: &str) -> Result<serde_
     let parent = src.parent().ok_or_else(|| "无法获取上级目录".to_string())?;
     let dst = parent.join(&clean_new);
     let case_only_change = old_name.to_lowercase() == clean_new.to_lowercase();
-    if dst.exists() && !case_only_change {
+    let dst_exists = fs::symlink_metadata(&dst).is_ok();
+    let dst_is_same_entry = dst_exists
+        && case_only_change
+        && fs::canonicalize(&dst).ok().is_some()
+        && fs::canonicalize(&dst).ok() == fs::canonicalize(&src).ok();
+    if dst_exists && !dst_is_same_entry {
         return Err(format!("目标名称「{clean_new}」已存在"));
     }
 
-    if case_only_change {
+    if dst_is_same_entry {
         let tmp = parent.join(format!(
             ".sct-ren-{}-{}",
             now_millis(),
@@ -857,9 +1172,14 @@ pub fn rename_item(root: &Path, rel_path: &str, new_name: &str) -> Result<serde_
         fs::rename(&src, &dst).map_err(|e| format!("重命名失败: {e}"))?;
     }
 
-    let dst_canon = fs::canonicalize(&dst).map_err(|e| e.to_string())?;
-    let new_rel = path_to_rel(&root_canon, &dst_canon);
-    let entry = build_entry(&root_canon, &dst_canon, true, false)?;
+    let dst_meta = fs::symlink_metadata(&dst).map_err(|e| e.to_string())?;
+    let dst_resolved = if dst_meta.file_type().is_symlink() {
+        dst
+    } else {
+        fs::canonicalize(&dst).unwrap_or(dst)
+    };
+    let new_rel = path_to_rel(&root_canon, &dst_resolved);
+    let entry = build_entry(&root_canon, &dst_resolved, true, false)?;
     Ok(serde_json::json!({
         "ok": true,
         "oldRelPath": old_rel,
@@ -877,28 +1197,43 @@ pub fn move_items(
     if !dest_dir.is_dir() {
         return Err("移动目标必须是文件夹".to_string());
     }
-    let mut outcomes = Vec::new();
-    for raw_src in src_rel_paths {
-        let (_, src) = resolve_existing_safe(root, raw_src)?;
+    let pruned = prune_nested_rel_paths(src_rel_paths)?;
+    let mut validated: Vec<(PathBuf, String, bool)> = Vec::with_capacity(pruned.len());
+    for raw_src in &pruned {
+        let (_, src) = resolve_link_safe(root, raw_src)?;
         if src == root_canon {
             return Err("不能移动档案根目录".to_string());
         }
-        if src.is_dir() && (dest_dir == src || dest_dir.starts_with(&src)) {
+        let meta = fs::symlink_metadata(&src).map_err(|e| format!("读取源路径状态失败: {e}"))?;
+        let is_dir = !meta.file_type().is_symlink() && meta.is_dir();
+        if is_dir && (dest_dir == src || dest_dir.starts_with(&src)) {
             return Err("不能将文件夹移动到自身或其子文件夹中".to_string());
         }
-        let old_rel = path_to_rel(&root_canon, &src);
         let src_parent = src.parent().unwrap_or(&root_canon);
         if src_parent == dest_dir {
             continue;
         }
+        let old_rel = path_to_rel(&root_canon, &src);
+        validated.push((src, old_rel, is_dir));
+    }
+
+    let mut outcomes = Vec::with_capacity(validated.len());
+    for (src, old_rel, is_dir) in validated {
         let name = src
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .ok_or_else(|| "无法解析源文件名".to_string())?;
-        let target = find_unique_path(&dest_dir, &name, src.is_dir());
+        let target = find_unique_path(&dest_dir, &name, is_dir);
         move_path_safely(&src, &target)?;
-        let target_canon = fs::canonicalize(&target).unwrap_or(target);
-        let new_rel = path_to_rel(&root_canon, &target_canon);
+        let target_resolved = if fs::symlink_metadata(&target)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            target
+        } else {
+            fs::canonicalize(&target).unwrap_or(target)
+        };
+        let new_rel = path_to_rel(&root_canon, &target_resolved);
         outcomes.push(MoveOutcome {
             from: old_rel,
             to: new_rel,
@@ -908,15 +1243,17 @@ pub fn move_items(
 }
 
 pub fn trash_items(root: &Path, rel_paths: &[String]) -> Result<Vec<TrashEntry>, String> {
+    let _lock = trash_mutex()
+        .lock()
+        .map_err(|_| "回收站锁异常".to_string())?;
     let root_canon = ensure_root_canon(root)?;
     let t_dir = trash_dir(&root_canon);
     fs::create_dir_all(&t_dir).map_err(|e| format!("初始化回收站失败: {e}"))?;
 
-    let mut index = read_trash_index(&root_canon);
-    let mut added = Vec::new();
-
-    for raw in rel_paths {
-        let (_, src) = resolve_existing_safe(root, raw)?;
+    let pruned = prune_nested_rel_paths(rel_paths)?;
+    let mut validated: Vec<(PathBuf, String, String, bool)> = Vec::with_capacity(pruned.len());
+    for raw in &pruned {
+        let (_, src) = resolve_link_safe(root, raw)?;
         if src == root_canon {
             return Err("不能删除档案根目录".to_string());
         }
@@ -925,19 +1262,37 @@ pub fn trash_items(root: &Path, rel_paths: &[String]) -> Result<Vec<TrashEntry>,
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "未命名".to_string());
-        let is_dir = src.is_dir();
+        let meta = fs::symlink_metadata(&src).map_err(|e| format!("读取文件状态失败: {e}"))?;
+        let is_dir = !meta.file_type().is_symlink() && meta.is_dir();
+        validated.push((src, original_rel, name, is_dir));
+    }
+
+    let mut index = read_trash_index_strict(&root_canon)?;
+    let mut added = Vec::new();
+    let mut first_err: Option<String> = None;
+
+    for (src, original_rel, name, is_dir) in validated {
         let mut budget = 1000usize;
         let size = if is_dir {
             dir_size_bounded(&src, &mut budget)
         } else {
-            fs::metadata(&src).map(|m| m.len()).unwrap_or(0)
+            fs::symlink_metadata(&src).map(|m| m.len()).unwrap_or(0)
         };
         let ts = now_millis();
         let seq = TRASH_SEQ.fetch_add(1, Ordering::Relaxed);
         let id = format!("tr-{ts}-{seq}");
-        let trash_entry_name = format!("{id}_{}", sanitize_filename_segment(&name));
+        let sanitized = sanitize_filename_segment(&name);
+        let short_suffix = truncate_utf8_bytes(&sanitized, 80);
+        let trash_entry_name = if short_suffix.is_empty() {
+            id.clone()
+        } else {
+            format!("{id}_{short_suffix}")
+        };
         let dst = t_dir.join(&trash_entry_name);
-        move_path_safely(&src, &dst)?;
+        if let Err(e) = move_path_safely(&src, &dst) {
+            first_err = Some(e);
+            break;
+        }
 
         let record = TrashEntry {
             id,
@@ -952,43 +1307,94 @@ pub fn trash_items(root: &Path, rel_paths: &[String]) -> Result<Vec<TrashEntry>,
         index.push(record);
     }
 
-    write_trash_index(&root_canon, &index)?;
+    if !added.is_empty() {
+        write_trash_index(&root_canon, &index)?;
+    }
+    if let Some(err) = first_err {
+        return Err(err);
+    }
     Ok(added)
 }
 
 pub fn list_trash(root: &Path) -> Result<Vec<TrashEntry>, String> {
+    let _lock = trash_mutex()
+        .lock()
+        .map_err(|_| "回收站锁异常".to_string())?;
     let root_canon = ensure_root_canon(root)?;
     let t_dir = trash_dir(&root_canon);
-    let mut items: Vec<TrashEntry> = read_trash_index(&root_canon)
+    let mut items: Vec<TrashEntry> = read_trash_index_lossy(&root_canon)
         .into_iter()
-        .filter(|entry| t_dir.join(&entry.trash_entry_name).exists())
+        .filter(|entry| {
+            resolve_trash_entry_safe(&t_dir, &entry.trash_entry_name)
+                .ok()
+                .is_some_and(|p| fs::symlink_metadata(&p).is_ok())
+        })
         .collect();
     items.sort_by_key(|a| std::cmp::Reverse(a.deleted_at));
     Ok(items)
 }
 
 pub fn restore_trash_items(root: &Path, ids: &[String]) -> Result<Vec<MoveOutcome>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _lock = trash_mutex()
+        .lock()
+        .map_err(|_| "回收站锁异常".to_string())?;
     let root_canon = ensure_root_canon(root)?;
     let t_dir = trash_dir(&root_canon);
-    let index = read_trash_index(&root_canon);
+    let index = read_trash_index_strict(&root_canon)?;
     let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
     let mut remaining = Vec::new();
     let mut restored = Vec::new();
+    let mut first_err: Option<String> = None;
 
     for entry in index {
-        if !id_set.contains(entry.id.as_str()) {
+        if first_err.is_some() || !id_set.contains(entry.id.as_str()) {
             remaining.push(entry);
             continue;
         }
-        let src = t_dir.join(&entry.trash_entry_name);
-        if !src.exists() {
+        let src = match resolve_trash_entry_safe(&t_dir, &entry.trash_entry_name) {
+            Ok(p) => p,
+            Err(e) => {
+                remaining.push(entry);
+                first_err = Some(e);
+                continue;
+            }
+        };
+        if fs::symlink_metadata(&src).is_err() {
             continue;
         }
-        let (_, desired) = resolve_target_safe(root, &entry.original_rel_path)?;
+        let safe_name = validate_segment(&entry.name)
+            .unwrap_or_else(|_| sanitize_filename_segment(&entry.name));
+        let desired = match resolve_target_safe(root, &entry.original_rel_path) {
+            Ok((_, p)) => p,
+            Err(e) => {
+                remaining.push(entry);
+                first_err = Some(e);
+                continue;
+            }
+        };
         let parent = desired.parent().unwrap_or(&root_canon);
-        fs::create_dir_all(parent).map_err(|e| format!("重建原目录失败: {e}"))?;
-        let final_target = find_unique_path(parent, &entry.name, entry.is_dir);
-        move_path_safely(&src, &final_target)?;
+        if let Err(e) = fs::create_dir_all(parent) {
+            remaining.push(entry);
+            first_err = Some(format!("重建原目录失败: {e}"));
+            continue;
+        }
+        let parent_canon = match fs::canonicalize(parent) {
+            Ok(p) if p.starts_with(&root_canon) && !path_has_reserved_sct_component(&root_canon, &p) => p,
+            _ => {
+                remaining.push(entry);
+                first_err = Some("安全拦截：还原目标目录超出档案根目录".to_string());
+                continue;
+            }
+        };
+        let final_target = find_unique_path(&parent_canon, &safe_name, entry.is_dir);
+        if let Err(e) = move_path_safely(&src, &final_target) {
+            remaining.push(entry);
+            first_err = Some(e);
+            continue;
+        }
         let canon = fs::canonicalize(&final_target).unwrap_or(final_target);
         restored.push(MoveOutcome {
             from: entry.original_rel_path,
@@ -997,14 +1403,25 @@ pub fn restore_trash_items(root: &Path, ids: &[String]) -> Result<Vec<MoveOutcom
     }
 
     write_trash_index(&root_canon, &remaining)?;
+    if let Some(err) = first_err {
+        return Err(err);
+    }
     Ok(restored)
 }
 
 pub fn empty_trash(root: &Path, ids: Option<&[String]>) -> Result<usize, String> {
+    if let Some(slice) = ids {
+        if slice.is_empty() {
+            return Ok(0);
+        }
+    }
+    let _lock = trash_mutex()
+        .lock()
+        .map_err(|_| "回收站锁异常".to_string())?;
     let root_canon = ensure_root_canon(root)?;
     let t_dir = trash_dir(&root_canon);
-    let index = read_trash_index(&root_canon);
-    let remove_all = ids.is_none_or(|slice| slice.is_empty());
+    let index = read_trash_index_strict(&root_canon)?;
+    let remove_all = ids.is_none();
     let id_set: std::collections::HashSet<&str> = ids
         .unwrap_or(&[])
         .iter()
@@ -1020,9 +1437,15 @@ pub fn empty_trash(root: &Path, ids: Option<&[String]>) -> Result<usize, String>
             remaining.push(entry);
             continue;
         }
-        let target = t_dir.join(&entry.trash_entry_name);
-        if target.exists() {
-            if target.is_dir() {
+        let Ok(target) = resolve_trash_entry_safe(&t_dir, &entry.trash_entry_name) else {
+            // 丢弃畸形/越界索引条目但不碰磁盘任何外部路径
+            continue;
+        };
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
                 let _ = fs::remove_dir_all(&target);
             } else {
                 let _ = fs::remove_file(&target);
@@ -1340,6 +1763,133 @@ mod tests {
         assert_eq!(tree_hidden.len(), 1);
         assert_eq!(tree_hidden[0].name, ".hidden-dir");
         assert!(tree_hidden[0].is_hidden);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn blocks_case_insensitive_sct_bypass_and_malicious_trash_index() {
+        let root = temp_root("sct_case");
+        assert!(parse_rel_segments(".SCT-TRASH/index.json").is_err());
+        assert!(parse_rel_segments(".Sct-Write-1.tmp").is_err());
+        assert!(write_file_base64(&root, ".SCT-TRASH/index.json", "W10=", "overwrite").is_err());
+        assert!(sanitize_filename_segment(".SCT-TRASH").starts_with('_'));
+
+        // Craft adversarial index.json pointing outside root
+        let outside = temp_root("outside_victim");
+        let victim_file = outside.join("precious.txt");
+        fs::write(&victim_file, b"keep-me").expect("write victim");
+
+        let t_dir = root.join(TRASH_DIR_NAME);
+        fs::create_dir_all(&t_dir).unwrap();
+        let bad_index = vec![TrashEntry {
+            id: "tr-evil-1".to_string(),
+            name: "precious.txt".to_string(),
+            original_rel_path: "precious.txt".to_string(),
+            is_dir: false,
+            size: 7,
+            deleted_at: 1,
+            trash_entry_name: victim_file.to_string_lossy().into_owned(),
+        }];
+        fs::write(
+            t_dir.join(TRASH_INDEX_NAME),
+            serde_json::to_vec(&bad_index).unwrap(),
+        )
+        .unwrap();
+
+        // restore must reject and NOT touch victim_file
+        assert!(restore_trash_items(&root, &["tr-evil-1".to_string()]).is_err());
+        assert!(victim_file.exists());
+
+        // empty_trash with empty slice must return 0 (no wipe)
+        assert_eq!(empty_trash(&root, Some(&[])).expect("empty slice"), 0);
+
+        // empty_trash(None) drops malformed entry without deleting external file
+        let _ = empty_trash(&root, None).expect("empty all");
+        assert!(victim_file.exists());
+        assert_eq!(fs::read(&victim_file).unwrap(), b"keep-me");
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn deep_branch_does_not_abort_sibling_search_or_recent() {
+        let root = temp_root("deep_dfs");
+        // Create deep branch A/d1/d2/.../d12
+        let mut deep = root.join("A_deep");
+        for i in 1..=12 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        // Create shallow sibling B_sibling/target_report.md
+        let sib = root.join("B_sibling");
+        fs::create_dir_all(&sib).unwrap();
+        fs::write(sib.join("target_report.md"), b"hello").unwrap();
+
+        let hits = search_entries(&root, "target_report", "", 50, false).expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "target_report.md");
+
+        let recent = list_recent_files(&root, 20, false).expect("recent");
+        assert!(recent.iter().any(|e| e.name == "target_report.md"));
+
+        let info = get_archive_info(&root, &root, false);
+        assert!(info["totalFiles"].as_u64().unwrap_or(0) >= 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_trash_prunes_nested_paths_and_handles_long_cjk_name() {
+        let root = temp_root("nested_long");
+        create_dir(&root, "folderA").unwrap();
+        let long_name = format!("{}.md", "支部党员大会会议纪要归档材料".repeat(6)); // > 240 UTF-8 bytes
+        let f = write_file_base64(
+            &root,
+            &format!("folderA/{long_name}"),
+            &encode_base64(b"content"),
+            "rename",
+        )
+        .expect("write long");
+
+        // Passing both folderA and child inside it must succeed without orphaning
+        let trashed = trash_items(&root, &["folderA".to_string(), f.rel_path.clone()]).expect("trash nested");
+        assert_eq!(trashed.len(), 1);
+        assert_eq!(trashed[0].original_rel_path, "folderA");
+        assert_eq!(list_trash(&root).expect("list").len(), 1);
+
+        // Restore and trash just the long-named file
+        restore_trash_items(&root, &[trashed[0].id.clone()]).expect("restore folderA");
+        let trashed_file = trash_items(&root, &[f.rel_path]).expect("trash long cjk file");
+        assert_eq!(trashed_file.len(), 1);
+        assert!(trashed_file[0].trash_entry_name.len() < 160);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycles_and_internal_symlink_trash_are_safe() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("symlink");
+        fs::create_dir_all(root.join("dir1")).unwrap();
+        fs::write(root.join("dir1/real.txt"), b"real").unwrap();
+        // Cycle symlink
+        symlink(root.join("dir1"), root.join("dir1/loop")).unwrap();
+        // Internal file symlink
+        symlink(root.join("dir1/real.txt"), root.join("link.txt")).unwrap();
+
+        // Walkers must not hang or crash
+        let _ = get_tree(&root, "", 4, false).expect("tree");
+        let _ = search_entries(&root, "real", "", 20, false).expect("search");
+        let _ = list_recent_files(&root, 20, false).expect("recent");
+
+        // Trashing link.txt must NOT delete dir1/real.txt
+        let trashed = trash_items(&root, &["link.txt".to_string()]).expect("trash link");
+        assert_eq!(trashed.len(), 1);
+        assert!(root.join("dir1/real.txt").exists());
+        assert!(fs::symlink_metadata(root.join("link.txt")).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -97,13 +97,34 @@ export function resolveNewArchiveFileName(
   const cleaned = sanitizeArchiveSegment(rawInput) || opt.defaultStem;
   const suffix = `.${opt.ext}`;
   const hasSameExt = cleaned.toLowerCase().endsWith(suffix);
-  const fileName = hasSameExt ? cleaned : `${cleaned}${suffix}`;
-  const stem = fileName.slice(0, fileName.length - suffix.length) || opt.defaultStem;
+  const rawStem = hasSameExt ? cleaned.slice(0, cleaned.length - suffix.length) : cleaned;
+  const stem = sanitizeArchiveSegment(rawStem) || opt.defaultStem;
+  const fileName = `${stem}${suffix}`;
   return { fileName, stem };
 }
 
+function stripXmlIllegalChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      (code >= 0 && code <= 8) ||
+      code === 11 ||
+      code === 12 ||
+      (code >= 14 && code <= 31) ||
+      code === 0xfffe ||
+      code === 0xffff
+    ) {
+      continue;
+    }
+    out += text[i];
+  }
+  return out;
+}
+
 function escapeXml(text: string): string {
-  return text
+  // 剔除 XML 1.0 非法控制字符，避免 Word/PowerPoint 提示文档修复
+  return stripXmlIllegalChars(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -367,11 +388,13 @@ function buildMinimalPptxBlob(title: string, subtitle: string): Blob {
       <p:sp>
         <p:nvSpPr>
           <p:cNvPr id="2" name="Title 1"/>
-          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
-          <p:nvPr><p:ph type="ctrTitle"/></p:nvPr>
+          <p:cNvSpPr txBox="1"/>
+          <p:nvPr/>
         </p:nvSpPr>
         <p:spPr>
           <a:xfrm><a:off x="914400" y="2133600"/><a:ext cx="10363200" cy="1371600"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:noFill/>
         </p:spPr>
         <p:txBody>
           <a:bodyPr anchor="ctr"/>
@@ -379,7 +402,9 @@ function buildMinimalPptxBlob(title: string, subtitle: string): Blob {
           <a:p>
             <a:pPr algn="ctr"/>
             <a:r>
-              <a:rPr lang="zh-CN" sz="4000" b="1"/>
+              <a:rPr lang="zh-CN" sz="4000" b="1">
+                <a:solidFill><a:srgbClr val="111827"/></a:solidFill>
+              </a:rPr>
               <a:t>${safeTitle}</a:t>
             </a:r>
           </a:p>
@@ -388,11 +413,13 @@ function buildMinimalPptxBlob(title: string, subtitle: string): Blob {
       <p:sp>
         <p:nvSpPr>
           <p:cNvPr id="3" name="Subtitle 2"/>
-          <p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>
-          <p:nvPr><p:ph type="subTitle" idx="1"/></p:nvPr>
+          <p:cNvSpPr txBox="1"/>
+          <p:nvPr/>
         </p:nvSpPr>
         <p:spPr>
           <a:xfrm><a:off x="1524000" y="3733800"/><a:ext cx="9144000" cy="914400"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:noFill/>
         </p:spPr>
         <p:txBody>
           <a:bodyPr anchor="t"/>

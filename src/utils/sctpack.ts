@@ -261,6 +261,10 @@ export async function buildSelectiveSctPackPayload(
     partialBackup.workspace_config = full.workspace_config;
     partialBackup.party_groups = full.party_groups;
     partialBackup.youth_committee_slots = full.youth_committee_slots;
+    partialBackup.committee_slots = full.committee_slots;
+    partialBackup.monthly_task_templates = full.monthly_task_templates;
+    partialBackup.archive_template_config = full.archive_template_config;
+    partialBackup.archive_links = full.archive_links;
   }
 
   if (full && uniqueCats.includes('library')) {

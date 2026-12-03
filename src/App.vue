@@ -27,23 +27,28 @@ const desktopBridge = useDesktopBridge();
 function handleGlobalContextMenu(e: MouseEvent) {
   // 已被页面自定义右键菜单处理（如档案柜、标签页等）时直接放行
   if (e.defaultPrevented) return;
-  const target = e.target as HTMLElement | null;
-  if (!target) {
+  const rawTarget = e.target;
+  const el = rawTarget instanceof Element ? rawTarget : rawTarget instanceof Node ? rawTarget.parentElement : null;
+  if (!el) {
     e.preventDefault();
     return;
   }
   // 输入框 / 文本域 / 富文本可编辑区放行原生右键，方便复制粘贴
   if (
-    target.tagName === 'INPUT' ||
-    target.tagName === 'TEXTAREA' ||
-    target.isContentEditable ||
-    Boolean(target.closest('input, textarea, [contenteditable="true"], [data-allow-contextmenu]'))
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    (el instanceof HTMLElement && el.isContentEditable) ||
+    Boolean(
+      el.closest(
+        'input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [data-allow-contextmenu]'
+      )
+    )
   ) {
     return;
   }
-  // 已划选文字时放行原生复制右键菜单
+  // 仅当右键落在已划选文字区域内时，放行原生复制右键菜单
   const sel = window.getSelection();
-  if (sel && sel.toString().trim().length > 0) {
+  if (sel && !sel.isCollapsed && sel.toString().trim().length > 0 && sel.containsNode(el, true)) {
     return;
   }
   e.preventDefault();

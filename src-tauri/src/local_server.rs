@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -16,6 +18,7 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HEADERS: usize = 128;
 const MAX_HEADER_LINE_BYTES: usize = 65536;
 const MAX_CONCURRENT_CONNS: usize = 128;
+const MAX_COPY_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserOption {
@@ -89,10 +92,80 @@ struct DataDirPointer {
 #[derive(Clone)]
 pub struct LocalServerState {
     pub port: u16,
+    pub session_token: String,
     pub default_data_dir: PathBuf,
     pub data_dir: Arc<RwLock<PathBuf>>,
     pub archive_dir: Arc<RwLock<Option<PathBuf>>>,
+    approved_dirs: Arc<Mutex<HashSet<PathBuf>>>,
+    picker_busy: Arc<AtomicBool>,
     io_lock: Arc<Mutex<()>>,
+}
+
+pub(crate) struct PickerGuard(Arc<AtomicBool>);
+impl Drop for PickerGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn generate_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u64;
+        for chunk in bytes.chunks_mut(8) {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(now);
+            h.write_u64(pid);
+            let v = h.finish().to_le_bytes();
+            chunk.copy_from_slice(&v[..chunk.len()]);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn inject_token_meta(html_bytes: &[u8], token: &str) -> Vec<u8> {
+    let html = String::from_utf8_lossy(html_bytes);
+    let meta = format!(r#"<meta name="sct-local-token" content="{token}" />"#);
+    if let Some(idx) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + meta.len() + 1);
+        out.push_str(&html[..idx]);
+        out.push_str(&meta);
+        out.push_str(&html[idx..]);
+        out.into_bytes()
+    } else {
+        html_bytes.to_vec()
+    }
 }
 
 fn sanitize_snapshot_key(raw: &str) -> String {
@@ -136,16 +209,32 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
-    if !src.exists() {
+    copy_dir_recursive_bounded(src, dst, 0)
+}
+
+fn copy_dir_recursive_bounded(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    if depth > MAX_COPY_DEPTH {
+        return Err("目录层级过深（超过 64 层），已中止复制以防循环".to_string());
+    }
+    let Ok(src_meta) = fs::symlink_metadata(src) else {
+        return Ok(());
+    };
+    if src_meta.file_type().is_symlink() || !src_meta.is_dir() {
         return Ok(());
     }
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_dir_recursive(&path, &target)?;
-        } else if path.is_file() {
+        if ft.is_dir() {
+            copy_dir_recursive_bounded(&path, &target, depth + 1)?;
+        } else if ft.is_file() {
             fs::copy(&path, &target).map_err(|e| e.to_string())?;
         }
     }
@@ -283,13 +372,23 @@ $owner.Dispose()
 }
 
 /// 剥离 Windows `fs::canonicalize()` 产生的 `\\?\` 逐字长路径前缀，避免 Explorer 与 Start-Process 无法识别
+/// 仅剥离 `\\?\UNC\`（忽略大小写）和盘符路径 `\\?\X:\`，保留 `\\?\Volume{...}\` 等设备路径
 pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 8
+        && &bytes[0..4] == br"\\?\"
+        && bytes[4..8].eq_ignore_ascii_case(br"UNC\")
+    {
+        return PathBuf::from(format!(r"\\{}", &raw[8..]));
     }
-    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        return PathBuf::from(stripped);
+    if bytes.len() >= 7
+        && &bytes[0..4] == br"\\?\"
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes[6] == b'\\' || bytes[6] == b'/')
+    {
+        return PathBuf::from(&raw[4..]);
     }
     path.to_path_buf()
 }
@@ -768,6 +867,42 @@ impl LocalServerState {
         })
     }
 
+    pub fn approve_picked_dir(&self, path: &Path) {
+        if let Ok(mut set) = self.approved_dirs.lock() {
+            set.insert(path.to_path_buf());
+            if let Ok(canon) = fs::canonicalize(path) {
+                set.insert(canon);
+            }
+        }
+    }
+
+    pub fn is_dir_approved(&self, path: &Path) -> bool {
+        let Ok(set) = self.approved_dirs.lock() else {
+            return false;
+        };
+        if set.contains(path) {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(path) {
+            if set.contains(&canon) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn try_acquire_picker(&self) -> Option<PickerGuard> {
+        if self
+            .picker_busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(PickerGuard(Arc::clone(&self.picker_busy)))
+        } else {
+            None
+        }
+    }
+
     pub fn change_data_dir(&self, target: PathBuf, mode: &str) -> Result<serde_json::Value, String> {
         let _guard = self.io_lock.lock().map_err(|_| "lock poisoned".to_string())?;
         fs::create_dir_all(&target).map_err(|e| format!("无法创建目标目录: {e}"))?;
@@ -778,43 +913,47 @@ impl LocalServerState {
         let _ = fs::remove_file(&probe);
 
         let old_dir = self.current_data_dir();
-        if old_dir != target && mode == "migrate" {
-            let old_canon = fs::canonicalize(&old_dir).unwrap_or_else(|_| old_dir.clone());
-            let target_canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
-            if target_canon.starts_with(&old_canon) && target_canon != old_canon {
+        let old_canon = fs::canonicalize(&old_dir).unwrap_or_else(|_| old_dir.clone());
+        let target_canon = fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        let default_canon =
+            fs::canonicalize(&self.default_data_dir).unwrap_or_else(|_| self.default_data_dir.clone());
+
+        if old_canon != target_canon && mode == "migrate" {
+            if target_canon.starts_with(&old_canon) {
                 return Err("不能将新数据目录设在当前数据目录的子文件夹内，请重新选择独立目录".to_string());
             }
             // 若目标目录已有旧 sync-data.json，先做一份保护备份防止误覆盖
-            let dst_sync = target.join("sync-data.json");
+            let dst_sync = target_canon.join("sync-data.json");
             if dst_sync.is_file() {
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let protected_dir = target.join("snapshots").join("protected");
+                let protected_dir = target_canon.join("snapshots").join("protected");
                 let _ = fs::create_dir_all(&protected_dir);
                 let _ = fs::copy(&dst_sync, protected_dir.join(format!("pre-migrate-{ts}.json")));
             }
             for fname in ["sync-data.json", "launch-prefs.json", "preferences.json"] {
-                let src = old_dir.join(fname);
+                let src = old_canon.join(fname);
                 if src.is_file() {
-                    fs::copy(&src, target.join(fname))
+                    fs::copy(&src, target_canon.join(fname))
                         .map_err(|e| format!("迁移文件 {fname} 失败: {e}"))?;
                 }
             }
-            copy_dir_recursive(&old_dir.join("snapshots"), &target.join("snapshots"))?;
-            copy_dir_recursive(&old_dir.join("archives"), &target.join("archives"))?;
+            copy_dir_recursive(&old_canon.join("snapshots"), &target_canon.join("snapshots"))?;
+            copy_dir_recursive(&old_canon.join("archives"), &target_canon.join("archives"))?;
         }
 
+        let is_custom = target_canon != default_canon;
         // 更新默认目录下的路径指针
-        if target == self.default_data_dir {
+        if !is_custom {
             let ptr = self.pointer_path();
             if ptr.exists() {
                 let _ = fs::remove_file(ptr);
             }
         } else {
             let ptr = DataDirPointer {
-                custom_dir: target.to_string_lossy().to_string(),
+                custom_dir: target_canon.to_string_lossy().to_string(),
             };
             let bytes = serde_json::to_vec_pretty(&ptr).map_err(|e| e.to_string())?;
             atomic_write_file(
@@ -825,15 +964,20 @@ impl LocalServerState {
             )?;
         }
 
+        let stored_target = if is_custom {
+            target_canon.clone()
+        } else {
+            self.default_data_dir.clone()
+        };
         if let Ok(mut w) = self.data_dir.write() {
-            *w = target.clone();
+            *w = stored_target.clone();
         }
 
         Ok(serde_json::json!({
             "ok": true,
-            "currentDir": target.to_string_lossy().to_string(),
+            "currentDir": stored_target.to_string_lossy().to_string(),
             "defaultDir": self.default_data_dir.to_string_lossy().to_string(),
-            "isCustom": target != self.default_data_dir,
+            "isCustom": is_custom,
             "mode": mode
         }))
     }
@@ -867,31 +1011,40 @@ impl LocalServerState {
         mode: &str,
         migrate: bool,
     ) -> Result<serde_json::Value, String> {
-        let _guard = self.io_lock.lock().map_err(|_| "lock poisoned".to_string())?;
         let (old_root, _) = self.current_archive_dir();
         let default_root = self.default_archive_dir();
+        let _ = fs::create_dir_all(&default_root);
 
-        let (next_root, is_custom) = if mode == "reset_default" {
-            (default_root.clone(), false)
+        let raw_next = if mode == "reset_default" {
+            default_root.clone()
         } else {
-            let p = target.ok_or_else(|| "目标目录不能为空".to_string())?;
-            let custom = p != default_root;
-            (p, custom)
+            target.ok_or_else(|| "目标目录不能为空".to_string())?
         };
 
-        fs::create_dir_all(&next_root).map_err(|e| format!("无法创建档案根目录: {e}"))?;
-        let probe = next_root.join(".sct-write-probe.tmp");
+        fs::create_dir_all(&raw_next).map_err(|e| format!("无法创建档案根目录: {e}"))?;
+        let probe = raw_next.join(".sct-write-probe.tmp");
         fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写: {e}"))?;
         let _ = fs::remove_file(&probe);
 
-        if migrate && old_root != next_root && old_root.exists() {
-            let old_canon = fs::canonicalize(&old_root).unwrap_or_else(|_| old_root.clone());
-            let next_canon = fs::canonicalize(&next_root).unwrap_or_else(|_| next_root.clone());
-            if next_canon.starts_with(&old_canon) && next_canon != old_canon {
+        let old_canon = fs::canonicalize(&old_root).unwrap_or_else(|_| old_root.clone());
+        let next_canon = fs::canonicalize(&raw_next).unwrap_or_else(|_| raw_next.clone());
+        let default_canon = fs::canonicalize(&default_root).unwrap_or_else(|_| default_root.clone());
+        let is_custom = mode != "reset_default" && next_canon != default_canon;
+
+        // 耗时目录迁移在释放 io_lock 状态下执行，避免阻塞同步/快照写入
+        if migrate && old_canon != next_canon && old_canon.exists() {
+            if next_canon.starts_with(&old_canon) {
                 return Err("不能将新档案目录设在当前档案目录的子文件夹内，请重新选择独立目录".to_string());
             }
-            copy_dir_recursive(&old_root, &next_root)?;
+            copy_dir_recursive(&old_canon, &next_canon)?;
         }
+
+        let _guard = self.io_lock.lock().map_err(|_| "lock poisoned".to_string())?;
+        let stored_root = if is_custom {
+            next_canon.clone()
+        } else {
+            default_root.clone()
+        };
 
         if !is_custom {
             let ptr = self.archive_pointer_path();
@@ -903,7 +1056,7 @@ impl LocalServerState {
             }
         } else {
             let ptr = DataDirPointer {
-                custom_dir: next_root.to_string_lossy().to_string(),
+                custom_dir: stored_root.to_string_lossy().to_string(),
             };
             let bytes = serde_json::to_vec_pretty(&ptr).map_err(|e| e.to_string())?;
             atomic_write_file(
@@ -913,12 +1066,12 @@ impl LocalServerState {
                 &bytes,
             )?;
             if let Ok(mut w) = self.archive_dir.write() {
-                *w = Some(next_root.clone());
+                *w = Some(stored_root.clone());
             }
         }
 
         Ok(crate::archive_fs::get_archive_info(
-            &next_root,
+            &stored_root,
             &default_root,
             is_custom,
         ))
@@ -1191,12 +1344,22 @@ pub fn hide_or_minimize_main_window(app: &AppHandle) {
     }
 }
 
-fn is_allowed_origin(origin: &str) -> bool {
-    origin.starts_with("http://127.0.0.1:")
-        || origin.starts_with("http://localhost:")
+fn is_allowed_origin(origin: &str, port: u16) -> bool {
+    if origin == format!("http://127.0.0.1:{port}")
+        || origin == format!("http://localhost:{port}")
         || origin == "tauri://localhost"
         || origin == "http://tauri.localhost"
         || origin == "https://tauri.localhost"
+    {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    {
+        if origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:") {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_allowed_host(host: &str, port: u16) -> bool {
@@ -1209,6 +1372,7 @@ fn write_http_response(
     content_type: &str,
     body: &[u8],
     cors_origin: Option<&str>,
+    port: u16,
     head_only: bool,
 ) {
     let mut header = format!(
@@ -1216,9 +1380,9 @@ fn write_http_response(
         body.len()
     );
     if let Some(origin) = cors_origin {
-        if is_allowed_origin(origin) {
+        if is_allowed_origin(origin, port) {
             header.push_str(&format!(
-                "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sct-Local\r\nVary: Origin\r\n"
+                "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sct-Local, X-Sct-Token\r\nVary: Origin\r\n"
             ));
         }
     }
@@ -1269,6 +1433,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     let mut origin: Option<String> = None;
     let mut host: Option<String> = None;
     let mut has_local_header = false;
+    let mut provided_token: Option<String> = None;
 
     for _ in 0..MAX_HEADERS {
         let line = match read_header_line_lossy(&mut reader) {
@@ -1287,34 +1452,50 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                 "origin" => origin = Some(val.to_string()),
                 "host" => host = Some(val.to_string()),
                 "x-sct-local" => has_local_header = val == "1",
+                "x-sct-token" => provided_token = Some(val.to_string()),
                 _ => {}
             }
         }
     }
 
-    if let Some(ref h) = host {
-        if !is_allowed_host(h, state.port) {
-            write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden Host", None, false);
-            return;
-        }
+    let port = state.port;
+    let host_ok = host.as_deref().is_some_and(|h| is_allowed_host(h, port));
+    if !host_ok {
+        write_http_response(&mut stream, "403 Forbidden", "text/plain", b"Forbidden Host", None, port, false);
+        return;
     }
 
     let cors = origin.as_deref();
 
     if method == "OPTIONS" {
-        write_http_response(&mut stream, "204 No Content", "text/plain", b"", cors, false);
+        write_http_response(&mut stream, "204 No Content", "text/plain", b"", cors, port, false);
         return;
     }
 
-    if method == "POST" && path_only.starts_with("/__sct_api/") {
-        let origin_ok = cors.is_none_or(is_allowed_origin);
-        if !origin_ok || !has_local_header {
+    if path_only.starts_with("/__sct_api/") {
+        let origin_ok = cors.is_none_or(|o| is_allowed_origin(o, port));
+        let token_ok = {
+            #[cfg(debug_assertions)]
+            {
+                provided_token
+                    .as_deref()
+                    .is_none_or(|t| constant_time_eq(t, &state.session_token))
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                provided_token
+                    .as_deref()
+                    .is_some_and(|t| constant_time_eq(t, &state.session_token))
+            }
+        };
+        if !origin_ok || !has_local_header || !token_ok {
             write_http_response(
                 &mut stream,
                 "403 Forbidden",
                 "application/json; charset=utf-8",
-                br#"{"ok":false,"error":"forbidden origin or missing local header"}"#,
+                br#"{"ok":false,"error":"forbidden origin or invalid local session token"}"#,
                 cors,
+                port,
                 false,
             );
             return;
@@ -1330,6 +1511,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                 "application/json; charset=utf-8",
                 br#"{"ok":false,"error":"payload too large"}"#,
                 cors,
+                port,
                 false,
             );
             return;
@@ -1344,14 +1526,14 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     if path_only == "/__sct_api/info" && method == "GET" {
         let resp = state.build_info_json();
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
     if path_only == "/__sct_api/data" && method == "GET" {
         let env = state.read_sync_data();
         let bytes = serde_json::to_vec(&env).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1361,18 +1543,18 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                 Ok(updated_at) => {
                     let resp = serde_json::json!({ "ok": true, "updated_at": updated_at });
                     let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
                 }
                 Err(e) => {
                     let resp = serde_json::json!({ "ok": false, "error": e });
                     let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &bytes, cors, false);
+                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &bytes, cors, port, false);
                 }
             },
             Err(e) => {
                 let resp = serde_json::json!({ "ok": false, "error": e.to_string() });
                 let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &bytes, cors, false);
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &bytes, cors, port, false);
             }
         }
         return;
@@ -1389,18 +1571,18 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                         "closeBehavior": saved.close_behavior
                     });
                     let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
                 }
                 Err(e) => {
                     let resp = serde_json::json!({ "ok": false, "error": e });
                     let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &bytes, cors, false);
+                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &bytes, cors, port, false);
                 }
             },
             Err(e) => {
                 let resp = serde_json::json!({ "ok": false, "error": e.to_string() });
                 let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &bytes, cors, false);
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &bytes, cors, port, false);
             }
         }
         return;
@@ -1421,7 +1603,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1433,6 +1615,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             "application/json; charset=utf-8",
             br#"{"ok":true}"#,
             cors,
+            port,
             false,
         );
         return;
@@ -1441,13 +1624,19 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     if path_only == "/__sct_api/data-dir" && method == "GET" {
         let resp = state.get_data_dir_info();
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
     if path_only == "/__sct_api/data-dir/pick" && method == "POST" {
+        let Some(_picker_guard) = state.try_acquire_picker() else {
+            let bytes = r#"{"ok":false,"error":"系统文件夹选择窗口已打开，请先完成或取消当前选择"}"#.as_bytes();
+            write_http_response(&mut stream, "409 Conflict", "application/json; charset=utf-8", bytes, cors, port, false);
+            return;
+        };
         let resp = match pick_folder_native() {
             Ok(Some(path_str)) => {
+                state.approve_picked_dir(Path::new(&path_str));
                 let inspected = inspect_data_dir(Path::new(&path_str));
                 serde_json::json!({ "ok": true, "cancelled": false, "info": inspected })
             }
@@ -1455,7 +1644,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1467,10 +1656,18 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                     state.default_data_dir.clone()
                 } else {
                     match v.get("targetDir").and_then(|x| x.as_str()) {
-                        Some(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
+                        Some(p) if !p.trim().is_empty() => {
+                            let pb = PathBuf::from(p.trim());
+                            if !state.is_dir_approved(&pb) {
+                                let bytes = r#"{"ok":false,"error":"请先通过系统文件夹选择框确认目标目录"}"#.as_bytes();
+                                write_http_response(&mut stream, "403 Forbidden", "application/json; charset=utf-8", bytes, cors, port, false);
+                                return;
+                            }
+                            pb
+                        }
                         _ => {
                             let bytes = br#"{"ok":false,"error":"missing targetDir"}"#;
-                            write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", bytes, cors, false);
+                            write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", bytes, cors, port, false);
                             return;
                         }
                     }
@@ -1484,7 +1681,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1495,14 +1692,14 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
     if path_only == "/__sct_api/preferences" && method == "GET" {
         let val = state.read_personal_prefs();
         let bytes = serde_json::to_vec(&val).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1515,14 +1712,14 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
     if path_only == "/__sct_api/snapshots" && method == "GET" {
         let list = state.list_disk_snapshots();
         let bytes = serde_json::to_vec(&serde_json::json!({ "ok": true, "items": list })).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1548,7 +1745,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1565,7 +1762,7 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
             Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
         };
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
@@ -1573,20 +1770,20 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     if path_only.starts_with("/__sct_api/archive/") {
         let resp: serde_json::Value = handle_archive_http(&state, path_only, method, &body);
         let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
         return;
     }
 
     // ---------------- Static Embedded Frontend Assets ----------------
     if method != "GET" && method != "HEAD" {
-        write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors, false);
+        write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors, port, false);
         return;
     }
     let head_only = method == "HEAD";
 
     let rel = path_only.trim_start_matches('/');
     if rel.contains("..") {
-        write_http_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid Path", cors, head_only);
+        write_http_response(&mut stream, "400 Bad Request", "text/plain", b"Invalid Path", cors, port, head_only);
         return;
     }
 
@@ -1597,10 +1794,15 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
         .or_else(|| resolver.get("index.html".to_string()));
 
     if let Some(a) = asset {
-        write_http_response(&mut stream, "200 OK", &a.mime_type, &a.bytes, cors, head_only);
+        if a.mime_type.starts_with("text/html") {
+            let injected = inject_token_meta(&a.bytes, &state.session_token);
+            write_http_response(&mut stream, "200 OK", &a.mime_type, &injected, cors, port, head_only);
+        } else {
+            write_http_response(&mut stream, "200 OK", &a.mime_type, &a.bytes, cors, port, head_only);
+        }
     } else {
         let fallback = b"<!doctype html><html><meta charset='utf-8'><body><h3>SanChiTai Local Bridge Ready</h3><p>Dev mode: please open http://localhost:9527/</p></body></html>";
-        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", fallback, cors, head_only);
+        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", fallback, cors, port, head_only);
     }
 }
 
@@ -1642,11 +1844,19 @@ fn handle_archive_http(
     let (root, _) = state.current_archive_dir();
 
     match path_only {
-        "/__sct_api/archive/pick-root" => match pick_folder_native_with_prompt("选择三尺台档案柜存储目录") {
-            Ok(Some(path_str)) => serde_json::json!({ "ok": true, "cancelled": false, "path": path_str }),
-            Ok(None) => serde_json::json!({ "ok": true, "cancelled": true }),
-            Err(e) => serde_json::json!({ "ok": false, "error": e }),
-        },
+        "/__sct_api/archive/pick-root" => {
+            let Some(_picker_guard) = state.try_acquire_picker() else {
+                return serde_json::json!({ "ok": false, "error": "系统文件夹选择窗口已打开，请先完成或取消当前选择" });
+            };
+            match pick_folder_native_with_prompt("选择三尺台档案柜存储目录") {
+                Ok(Some(path_str)) => {
+                    state.approve_picked_dir(Path::new(&path_str));
+                    serde_json::json!({ "ok": true, "cancelled": false, "path": path_str })
+                }
+                Ok(None) => serde_json::json!({ "ok": true, "cancelled": true }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
         "/__sct_api/archive/set-root" => {
             let mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("set");
             let migrate = v.get("migrate").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -1656,6 +1866,14 @@ fn handle_archive_http(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
+            if mode != "reset_default" {
+                let Some(ref pb) = target else {
+                    return serde_json::json!({ "ok": false, "error": "目标目录不能为空" });
+                };
+                if !state.is_dir_approved(pb) {
+                    return serde_json::json!({ "ok": false, "error": "请先通过系统文件夹选择框确认档案柜目录" });
+                }
+            }
             match state.set_archive_root(target, mode, migrate) {
                 Ok(info) => info,
                 Err(e) => serde_json::json!({ "ok": false, "error": e }),
@@ -1794,6 +2012,9 @@ fn handle_archive_http(
             }
         }
         "/__sct_api/archive/import-native" => {
+            let Some(_picker_guard) = state.try_acquire_picker() else {
+                return serde_json::json!({ "ok": false, "error": "系统文件选择窗口已打开，请先完成或取消当前选择" });
+            };
             let dest = v.get("destDirRelPath").and_then(|x| x.as_str()).unwrap_or("");
             match crate::archive_fs::import_native_files(&root, dest) {
                 Ok(entries) => serde_json::json!({ "ok": true, "entries": entries }),
@@ -1835,9 +2056,12 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
 
     let state = LocalServerState {
         port,
+        session_token: generate_session_token(),
         default_data_dir,
         data_dir: Arc::new(RwLock::new(active_data_dir)),
         archive_dir: Arc::new(RwLock::new(active_archive_dir)),
+        approved_dirs: Arc::new(Mutex::new(HashSet::new())),
+        picker_busy: Arc::new(AtomicBool::new(false)),
         io_lock: Arc::new(Mutex::new(())),
     };
 
@@ -1846,7 +2070,15 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             if active_conns.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
-                write_http_response(&mut stream, "503 Service Unavailable", "text/plain", b"Busy", None, false);
+                write_http_response(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"Busy",
+                    None,
+                    port,
+                    false,
+                );
                 continue;
             }
             active_conns.fetch_add(1, Ordering::Relaxed);
@@ -1861,4 +2093,86 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
     });
 
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_and_origin_validation() {
+        assert!(is_allowed_host("127.0.0.1:19527", 19527));
+        assert!(is_allowed_host("localhost:19527", 19527));
+        assert!(!is_allowed_host("127.0.0.1:8080", 19527));
+        assert!(!is_allowed_host("evil.com", 19527));
+
+        assert!(is_allowed_origin("http://127.0.0.1:19527", 19527));
+        assert!(is_allowed_origin("http://localhost:19527", 19527));
+        assert!(is_allowed_origin("tauri://localhost", 19527));
+        assert!(!is_allowed_origin("https://evil.example", 19527));
+        assert!(constant_time_eq("abc123", "abc123"));
+        assert!(!constant_time_eq("abc123", "abc124"));
+        assert!(!constant_time_eq("abc123", "abc12"));
+    }
+
+    #[test]
+    fn strip_windows_verbatim_preserves_volume_guid() {
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\C:\Users\test\archives")),
+            PathBuf::from(r"C:\Users\test\archives")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\UNC\server\share\doc.pdf")),
+            PathBuf::from(r"\\server\share\doc.pdf")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\unc\server\share\doc.pdf")),
+            PathBuf::from(r"\\server\share\doc.pdf")
+        );
+        assert_eq!(
+            strip_windows_verbatim(Path::new(r"\\?\Volume{1234-5678}\file.pdf")),
+            PathBuf::from(r"\\?\Volume{1234-5678}\file.pdf")
+        );
+    }
+
+    #[test]
+    fn inject_token_meta_inserts_before_head_close() {
+        let html = b"<html><head><title>SCT</title></head><body></body></html>";
+        let out = String::from_utf8(inject_token_meta(html, "tok999")).unwrap();
+        assert!(out.contains(r#"<meta name="sct-local-token" content="tok999" /></head>"#));
+    }
+
+    #[test]
+    fn set_archive_root_same_canonical_path_does_not_truncate() {
+        let base = std::env::temp_dir().join(format!(
+            "sct-local-server-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let arch = base.join("archives");
+        fs::create_dir_all(&arch).unwrap();
+        let sample = arch.join("important.txt");
+        fs::write(&sample, b"do not truncate me").unwrap();
+
+        let state = LocalServerState {
+            port: 19527,
+            session_token: "test-token".to_string(),
+            default_data_dir: base.clone(),
+            data_dir: Arc::new(RwLock::new(base.clone())),
+            archive_dir: Arc::new(RwLock::new(Some(arch.clone()))),
+            approved_dirs: Arc::new(Mutex::new(HashSet::new())),
+            picker_busy: Arc::new(AtomicBool::new(false)),
+            io_lock: Arc::new(Mutex::new(())),
+        };
+
+        // Pass an equivalent non-canonical path with "./"
+        let equiv = arch.join(".");
+        state.set_archive_root(Some(equiv), "set", true).expect("set root");
+        assert_eq!(fs::read(&sample).unwrap(), b"do not truncate me");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

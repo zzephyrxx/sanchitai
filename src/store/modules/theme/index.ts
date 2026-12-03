@@ -51,16 +51,9 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
     'crm-frosted-glass': { light: '#BC0000', dark: '#E03A3A' }
   };
 
-  const BUILTIN_PRIMARY_SET = new Set([
-    '#2B2926',
-    '#4F6EF7',
-    '#1E5C42',
-    '#2D8660',
-    '#1E6B4B',
-    '#34B37E',
-    '#BC0000',
-    '#E03A3A'
-  ]);
+  const BUILTIN_PRIMARY_SET = new Set(['#BC0000', '#E03A3A']);
+  const LEGACY_PRIMARY_MIGRATION_SET = new Set(['#2B2926', '#4F6EF7', '#1E5C42', '#2D8660', '#1E6B4B', '#34B37E']);
+  const PRIMARY_MIGRATION_FLAG = 'sct:theme:migrated-v029-red';
 
   function getPresetDefaultPrimary(preset: UnionKey.ThemePreset, isDark: boolean): string {
     const key: UnionKey.ThemePreset = preset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
@@ -83,13 +76,26 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
     return colors;
   });
 
-  // 迁移旧缓存：旧版切电子纸或深色时未同步写回 settings.themeColor，启动时若为内置旧默认色则自动对齐当前皮肤/深浅默认色
+  // 一次性迁移 v0.2.8 旧内置默认主色至党建红（不重复覆盖用户后续主动挑选的任意颜色）
   (() => {
     const cur = (settings.value.themeColor || '').toUpperCase();
     const preset: UnionKey.ThemePreset =
       settings.value.themePreset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
-    if (!cur || BUILTIN_PRIMARY_SET.has(cur)) {
+    let migrated = false;
+    try {
+      migrated = localStorage.getItem(PRIMARY_MIGRATION_FLAG) === '1';
+    } catch {
+      migrated = false;
+    }
+    if (!cur || BUILTIN_PRIMARY_SET.has(cur) || (!migrated && LEGACY_PRIMARY_MIGRATION_SET.has(cur))) {
       settings.value.themeColor = getPresetDefaultPrimary(preset, darkMode.value);
+    }
+    if (!migrated) {
+      try {
+        localStorage.setItem(PRIMARY_MIGRATION_FLAG, '1');
+      } catch {
+        /* ignore */
+      }
     }
   })();
 
@@ -323,33 +329,49 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
    * @param preset 主题皮肤
    * @param [event] 触发事件（用于 View Transitions 圆形扩散起点）
    */
-  function setThemePreset(preset: UnionKey.ThemePreset, event?: MouseEvent) {
-    applyViewTransition(() => {
+  function setThemePreset(
+    preset: UnionKey.ThemePreset,
+    event?: MouseEvent,
+    options?: { skipTransition?: boolean; preserveCustomColor?: boolean }
+  ) {
+    const mutate = () => {
       const normalized: UnionKey.ThemePreset = preset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
       naiveThemeOverrides.value = undefined;
       settings.value.themePreset = normalized;
       settings.value.themeRadius = normalized === 'crm-frosted-glass' ? 0 : 6;
-      settings.value.themeColor = getPresetDefaultPrimary(normalized, darkMode.value);
-      if (normalized === 'crm-frosted-glass') {
-        Object.assign(settings.value.otherColor, {
-          info: '#16150F',
-          success: '#1E6B4B',
-          warning: '#B7791F',
-          error: '#A81C24'
-        });
-      } else {
-        Object.assign(settings.value.otherColor, {
-          info: '#2080f0',
-          success: '#52c41a',
-          warning: '#faad14',
-          error: '#d43030'
-        });
+      const curColor = (settings.value.themeColor || '').toUpperCase();
+      if (!options?.preserveCustomColor && (!curColor || BUILTIN_PRIMARY_SET.has(curColor))) {
+        settings.value.recommendColor = false;
+        settings.value.themeColor = getPresetDefaultPrimary(normalized, darkMode.value);
+      }
+      if (!options?.preserveCustomColor) {
+        if (normalized === 'crm-frosted-glass') {
+          Object.assign(settings.value.otherColor, {
+            info: '#16150F',
+            success: '#1E6B4B',
+            warning: '#B7791F',
+            error: '#A81C24'
+          });
+        } else {
+          Object.assign(settings.value.otherColor, {
+            info: '#2080f0',
+            success: '#52c41a',
+            warning: '#faad14',
+            error: '#d43030'
+          });
+        }
       }
       applyPresetAttr();
       setupThemeVarsToGlobal();
       localStg.set('themeColor', settings.value.themeColor);
       cacheThemeSettings();
-    }, event);
+    };
+
+    if (options?.skipTransition) {
+      mutate();
+      return;
+    }
+    applyViewTransition(mutate, event);
   }
 
   /** 恢复当前皮肤与深浅模式下的默认配色（同时清除自定义主色、推荐色与预设覆写） */
@@ -565,10 +587,10 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
       { immediate: true }
     );
 
-    // themeColors change, update css vars and storage theme color
+    // themeColors / recommendColor change, update css vars and storage theme color
     watch(
-      themeColors,
-      val => {
+      [themeColors, () => settings.value.recommendColor],
+      ([val]) => {
         setupThemeVarsToGlobal();
         localStg.set('themeColor', val.primary);
       },

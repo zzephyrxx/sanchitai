@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
 import { nanoid } from '@sa/utils';
-import { CADENCE_LABELS } from '@/constants/monthly-tasks';
+import { CADENCE_LABELS, hhmmToMinutes, normalizeStrictHHMM } from '@/constants/monthly-tasks';
 import { EVENT_CATEGORY_COLORS, EVENT_CATEGORY_OPTIONS } from '@/constants/sanchitai';
 import { useWorkDataStore } from '@/store/modules/work-data';
 
@@ -100,6 +100,18 @@ async function handleSaveForm() {
     window.$message?.warning('请填写事项名称');
     return;
   }
+  const cleanStart = normalizeStrictHHMM(form.defaultStart, '');
+  const cleanEnd = normalizeStrictHHMM(form.defaultEnd, '');
+  const sMin = cleanStart ? hhmmToMinutes(cleanStart) : null;
+  const eMin = cleanEnd ? hhmmToMinutes(cleanEnd) : null;
+  if (sMin === null || eMin === null) {
+    window.$message?.warning('请选择有效的默认起止时间（HH:mm）');
+    return;
+  }
+  if (eMin <= sMin) {
+    window.$message?.warning('结束时间必须晚于开始时间');
+    return;
+  }
   const current = workStore.monthlyTaskTemplates;
   const record: Sct.MonthlyTaskTemplate = {
     id: editingId.value || `mt-${nanoid(6)}`,
@@ -108,8 +120,8 @@ async function handleSaveForm() {
     kind: form.kind || '其他',
     cadence: form.cadence,
     targetCount: Math.max(1, Math.round(form.targetCount || 1)),
-    defaultStart: form.defaultStart || '14:00',
-    defaultEnd: form.defaultEnd || '16:00',
+    defaultStart: cleanStart,
+    defaultEnd: cleanEnd,
     defaultLocation: form.defaultLocation.trim() || undefined,
     defaultAgenda: form.defaultAgenda.map(s => s.trim()).filter(Boolean),
     note: form.note.trim() || undefined,
@@ -225,9 +237,21 @@ async function handleReset() {
         </div>
         <NFormItem label="默认时段">
           <div class="w-full flex items-center gap-8px">
-            <NInput v-model:value="form.defaultStart" placeholder="14:00" class="flex-1" />
+            <NTimePicker
+              v-model:formatted-value="form.defaultStart"
+              value-format="HH:mm"
+              format="HH:mm"
+              placeholder="14:00"
+              class="flex-1"
+            />
             <span class="text-12px text-[var(--sct-muted)]">至</span>
-            <NInput v-model:value="form.defaultEnd" placeholder="16:00" class="flex-1" />
+            <NTimePicker
+              v-model:formatted-value="form.defaultEnd"
+              value-format="HH:mm"
+              format="HH:mm"
+              placeholder="16:00"
+              class="flex-1"
+            />
           </div>
         </NFormItem>
         <NFormItem label="默认地点">

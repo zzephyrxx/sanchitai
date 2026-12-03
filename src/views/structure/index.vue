@@ -44,12 +44,14 @@ const slotDetailModal = reactive<{
 });
 
 function openSlotDetail(slot: Sct.CommitteeRoleSlot) {
+  const validMemberId =
+    slot.member_id && workStore.activeMembers.some(m => m.id === slot.member_id) ? slot.member_id : null;
   slotDetailModal.slotId = slot.id;
   slotDetailModal.level = slot.level;
   slotDetailModal.title = slot.title;
   slotDetailModal.duty = slot.duty;
-  slotDetailModal.memberId = slot.member_id ?? null;
-  slotDetailModal.originalMemberId = slot.member_id ?? null;
+  slotDetailModal.memberId = validMemberId;
+  slotDetailModal.originalMemberId = validMemberId;
   slotDetailModal.show = true;
 }
 
@@ -192,10 +194,22 @@ async function handleDeleteGroup(groupName: string) {
   window.$message?.success(`已删除「${groupName}」，原成员已归入未分组`);
 }
 
-async function handleCommitGroupEdits(updates: Array<{ memberId: string; group: string }>) {
-  if (!updates.length) return;
-  await workStore.commitPartyGroupAssignments(updates);
-  window.$message?.success(`已保存 ${updates.length} 名成员的党小组调整`);
+async function handleCommitGroupEdits(
+  updates: Array<{ memberId: string; group: string }>,
+  onDone?: (ok: boolean) => void
+) {
+  if (!updates.length) {
+    onDone?.(true);
+    return;
+  }
+  try {
+    await workStore.commitPartyGroupAssignments(updates);
+    window.$message?.success(`已保存 ${updates.length} 名成员的党小组调整`);
+    onDone?.(true);
+  } catch (err) {
+    window.$message?.error(`保存党小组调整失败：${(err as Error).message}`);
+    onDone?.(false);
+  }
 }
 
 /** 仅在册正式党员有表决权、选举权和被选举权（《党章》第七条），故支委候选人仅展示在册正式党员 */

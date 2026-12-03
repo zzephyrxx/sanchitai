@@ -53,6 +53,9 @@ const editTags = ref<string[]>([]);
 const editNote = ref('');
 const savingMeta = ref(false);
 
+let loadSeq = 0;
+let isUnmounted = false;
+
 function revokeObjectUrl() {
   if (previewBlobUrl.value) {
     URL.revokeObjectURL(previewBlobUrl.value);
@@ -60,7 +63,11 @@ function revokeObjectUrl() {
   }
 }
 
-onBeforeUnmount(revokeObjectUrl);
+onBeforeUnmount(() => {
+  isUnmounted = true;
+  loadSeq += 1;
+  revokeObjectUrl();
+});
 
 const visual = computed(() => (props.entry ? classifyArchiveEntry(props.entry) : null));
 const fileLink = computed(() => (props.entry ? workStore.archiveLinkByPath(props.entry.relPath) : undefined));
@@ -94,6 +101,9 @@ const modalPdfUrl = computed(() => {
 watch(
   () => [props.entry?.relPath, props.entry?.modifiedAt] as const,
   async () => {
+    loadSeq += 1;
+    const seq = loadSeq;
+    loading.value = false;
     revokeObjectUrl();
     errorText.value = '';
     tooLarge.value = false;
@@ -118,26 +128,32 @@ watch(
       return;
     }
 
+    const isBinaryMedia = meta.kind === 'image' || meta.kind === 'pdf';
+    const maxBytes = isBinaryMedia ? 20 * 1024 * 1024 : 2 * 1024 * 1024;
+
     loading.value = true;
     try {
-      const res = await readArchiveFile(current.relPath);
-      if (props.entry?.relPath !== current.relPath) return;
+      const res = await readArchiveFile(current.relPath, maxBytes);
+      if (isUnmounted || seq !== loadSeq) return;
       if (res.tooLarge) {
         tooLarge.value = true;
         return;
       }
       if (res.text !== null && res.text !== undefined) {
         textContent.value = res.text;
-      } else if (res.base64) {
+      } else if (isBinaryMedia && res.base64) {
+        revokeObjectUrl();
         const blob = base64ToBlob(res.base64, res.entry.mime);
         previewBlobUrl.value = URL.createObjectURL(blob);
+      } else if (!isBinaryMedia) {
+        tooLarge.value = true;
       }
     } catch (err) {
-      if (props.entry?.relPath === current.relPath) {
+      if (!isUnmounted && seq === loadSeq) {
         errorText.value = (err as Error).message || '预览读取失败';
       }
     } finally {
-      if (props.entry?.relPath === current.relPath) {
+      if (!isUnmounted && seq === loadSeq) {
         loading.value = false;
       }
     }
@@ -282,15 +298,19 @@ function cancelEditText() {
 }
 
 async function saveEditText() {
-  if (!props.entry || savingText.value) return;
+  const target = props.entry;
+  if (!target || savingText.value) return;
+  const draftSnapshot = draftText.value;
   savingText.value = true;
   try {
-    const isCsv = props.entry.ext.toLowerCase() === 'csv';
-    const content = isCsv && !draftText.value.startsWith('\uFEFF') ? `\uFEFF${draftText.value}` : draftText.value;
-    const blob = new Blob([content], { type: props.entry.mime || 'text/plain; charset=utf-8' });
-    const saved = await writeArchiveBlob(props.entry.relPath, blob, 'overwrite');
-    textContent.value = draftText.value;
-    editingText.value = false;
+    const isCsv = target.ext.toLowerCase() === 'csv';
+    const content = isCsv && !draftSnapshot.startsWith('\uFEFF') ? `\uFEFF${draftSnapshot}` : draftSnapshot;
+    const blob = new Blob([content], { type: target.mime || 'text/plain; charset=utf-8' });
+    const saved = await writeArchiveBlob(target.relPath, blob, 'overwrite');
+    if (!isUnmounted && props.entry?.relPath === target.relPath) {
+      textContent.value = draftSnapshot;
+      editingText.value = false;
+    }
     window.$message?.success('文件内容已保存');
     emit('fileSaved', saved);
   } catch (err) {
@@ -319,11 +339,12 @@ async function handleRevealInOs() {
 }
 
 async function saveMeta() {
-  if (!props.entry || savingMeta.value) return;
+  const target = props.entry;
+  if (!target || savingMeta.value) return;
   savingMeta.value = true;
   try {
     await workStore.upsertArchiveLink({
-      relPath: props.entry.relPath,
+      relPath: target.relPath,
       sourceModule: fileLink.value?.sourceModule ?? 'manual',
       sourceId: fileLink.value?.sourceId,
       sourceLabel: fileLink.value?.sourceLabel,
@@ -332,6 +353,8 @@ async function saveMeta() {
       note: editNote.value
     });
     window.$message?.success('档案标签与备注已保存');
+  } catch (err) {
+    window.$message?.error(`保存档案标签失败：${(err as Error).message}`);
   } finally {
     savingMeta.value = false;
   }

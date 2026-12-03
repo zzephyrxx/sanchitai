@@ -648,6 +648,16 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
               });
             }
           }
+          const committeeRow = await db.meta.get('committee-slots');
+          if (Array.isArray(committeeRow?.value)) {
+            const slots = committeeRow.value as Sct.CommitteeRoleSlot[];
+            if (slots.some(s => s.member_id === id)) {
+              await db.meta.put({
+                key: 'committee-slots',
+                value: slots.map(s => (s.member_id === id ? { ...s, member_id: null } : s))
+              });
+            }
+          }
         }
       ),
       '删除人员'
@@ -2037,104 +2047,141 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
   ) {
     const cleanPath = entry.relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     if (!cleanPath) return;
-    const existing = archiveLinks.value;
-    const prev = existing.find(it => it.relPath === cleanPath);
-    const nextRecord: Sct.ArchiveFileLink = {
-      id: entry.id || prev?.id || `al-${nanoid(8)}`,
-      relPath: cleanPath,
-      sourceModule: entry.sourceModule,
-      sourceId: entry.sourceId ?? prev?.sourceId,
-      sourceLabel: entry.sourceLabel ?? prev?.sourceLabel,
-      eventDate: entry.eventDate ?? prev?.eventDate,
-      tags: entry.tags ? entry.tags.map(t => t.trim()).filter(Boolean) : prev?.tags,
-      note: entry.note !== undefined ? entry.note.trim() || undefined : prev?.note,
-      archivedAt: entry.archivedAt || prev?.archivedAt || new Date().toISOString()
-    };
-    const nextList = [...existing.filter(it => it.relPath !== cleanPath), nextRecord];
-    await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '档案关联索引');
+    await guardWrite(
+      db.transaction('rw', [db.meta], async () => {
+        const row = await db.meta.get('archive-links');
+        const existing = Array.isArray(row?.value) ? (row.value as Sct.ArchiveFileLink[]) : [];
+        const prev = existing.find(it => it.relPath === cleanPath);
+        const nextRecord: Sct.ArchiveFileLink = {
+          id: entry.id || prev?.id || `al-${nanoid(8)}`,
+          relPath: cleanPath,
+          sourceModule: entry.sourceModule,
+          sourceId: entry.sourceId ?? prev?.sourceId,
+          sourceLabel: entry.sourceLabel ?? prev?.sourceLabel,
+          eventDate: entry.eventDate ?? prev?.eventDate,
+          tags: entry.tags ? entry.tags.map(t => t.trim()).filter(Boolean) : prev?.tags,
+          note: entry.note !== undefined ? entry.note.trim() || undefined : prev?.note,
+          archivedAt: entry.archivedAt || prev?.archivedAt || new Date().toISOString()
+        };
+        const nextList = [...existing.filter(it => it.relPath !== cleanPath), nextRecord];
+        await db.meta.put({ key: 'archive-links', value: plain(nextList) });
+      }),
+      '档案关联索引'
+    );
   }
 
   async function toggleArchivePinnedFolder(relPath: string): Promise<boolean> {
     const cleanPath = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     if (!cleanPath) return false;
-    const cur = archiveTemplateConfig.value;
-    const existing = cur.pinnedFolders ?? [];
-    const exists = existing.includes(cleanPath);
-    const nextPinned = exists ? existing.filter(p => p !== cleanPath) : [...existing, cleanPath];
-    await saveArchiveTemplateConfig({
-      ...cur,
-      pinnedFolders: nextPinned
-    });
-    return !exists;
+    let nowPinned = false;
+    await guardWrite(
+      db.transaction('rw', [db.meta], async () => {
+        const row = await db.meta.get('archive-template-config');
+        const cur = normalizeArchiveTemplateConfig(row?.value as Partial<Sct.ArchiveTemplateConfig> | undefined);
+        const existing = cur.pinnedFolders ?? [];
+        const exists = existing.includes(cleanPath);
+        nowPinned = !exists;
+        const nextPinned = exists ? existing.filter(p => p !== cleanPath) : [...existing, cleanPath];
+        await db.meta.put({
+          key: 'archive-template-config',
+          value: plain(normalizeArchiveTemplateConfig({ ...cur, pinnedFolders: nextPinned }))
+        });
+      }),
+      '档案柜置顶目录'
+    );
+    return nowPinned;
   }
 
   async function removeArchiveLinksByPaths(relPaths: string[]) {
     if (!relPaths.length) return;
     const cleanPrefixes = relPaths.map(p => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean);
-    const nextList = archiveLinks.value.filter(
-      item => !cleanPrefixes.some(prefix => item.relPath === prefix || item.relPath.startsWith(`${prefix}/`))
+    if (!cleanPrefixes.length) return;
+    await guardWrite(
+      db.transaction('rw', [db.meta], async () => {
+        const linksRow = await db.meta.get('archive-links');
+        const existingLinks = Array.isArray(linksRow?.value) ? (linksRow.value as Sct.ArchiveFileLink[]) : [];
+        const nextList = existingLinks.filter(
+          item => !cleanPrefixes.some(prefix => item.relPath === prefix || item.relPath.startsWith(`${prefix}/`))
+        );
+        if (nextList.length !== existingLinks.length) {
+          await db.meta.put({ key: 'archive-links', value: plain(nextList) });
+        }
+
+        const cfgRow = await db.meta.get('archive-template-config');
+        const curCfg = normalizeArchiveTemplateConfig(cfgRow?.value as Partial<Sct.ArchiveTemplateConfig> | undefined);
+        const curPinned = curCfg.pinnedFolders ?? [];
+        const nextPinned = curPinned.filter(
+          p => !cleanPrefixes.some(prefix => p === prefix || p.startsWith(`${prefix}/`))
+        );
+        if (nextPinned.length !== curPinned.length) {
+          await db.meta.put({
+            key: 'archive-template-config',
+            value: plain(normalizeArchiveTemplateConfig({ ...curCfg, pinnedFolders: nextPinned }))
+          });
+        }
+      }),
+      '清理档案关联索引'
     );
-    if (nextList.length !== archiveLinks.value.length) {
-      await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '清理档案关联索引');
-    }
-    const curPinned = archiveTemplateConfig.value.pinnedFolders ?? [];
-    const nextPinned = curPinned.filter(p => !cleanPrefixes.some(prefix => p === prefix || p.startsWith(`${prefix}/`)));
-    if (nextPinned.length !== curPinned.length) {
-      await saveArchiveTemplateConfig({
-        ...archiveTemplateConfig.value,
-        pinnedFolders: nextPinned
-      });
-    }
   }
 
   async function remapArchiveLinkPaths(moves: Array<{ from: string; to: string }>) {
     if (!moves.length) return;
-    let changed = false;
-    const nextList = archiveLinks.value.map(item => {
-      for (const mv of moves) {
-        const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-        const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-        if (!from || !to || from === to) continue;
-        if (item.relPath === from) {
-          changed = true;
-          return { ...item, relPath: to };
-        }
-        if (item.relPath.startsWith(`${from}/`)) {
-          changed = true;
-          return { ...item, relPath: `${to}${item.relPath.slice(from.length)}` };
-        }
-      }
-      return item;
-    });
-    if (changed) {
-      await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '更新档案路径索引');
-    }
-    const curPinned = archiveTemplateConfig.value.pinnedFolders ?? [];
-    if (curPinned.length) {
-      let pinChanged = false;
-      const nextPinned = curPinned.map(p => {
-        for (const mv of moves) {
-          const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-          const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-          if (!from || !to || from === to) continue;
-          if (p === from) {
-            pinChanged = true;
-            return to;
+    await guardWrite(
+      db.transaction('rw', [db.meta], async () => {
+        const linksRow = await db.meta.get('archive-links');
+        const existingLinks = Array.isArray(linksRow?.value) ? (linksRow.value as Sct.ArchiveFileLink[]) : [];
+        let changed = false;
+        const nextList = existingLinks.map(item => {
+          for (const mv of moves) {
+            const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            if (!from || !to || from === to) continue;
+            if (item.relPath === from) {
+              changed = true;
+              return { ...item, relPath: to };
+            }
+            if (item.relPath.startsWith(`${from}/`)) {
+              changed = true;
+              return { ...item, relPath: `${to}${item.relPath.slice(from.length)}` };
+            }
           }
-          if (p.startsWith(`${from}/`)) {
-            pinChanged = true;
-            return `${to}${p.slice(from.length)}`;
-          }
-        }
-        return p;
-      });
-      if (pinChanged) {
-        await saveArchiveTemplateConfig({
-          ...archiveTemplateConfig.value,
-          pinnedFolders: nextPinned
+          return item;
         });
-      }
-    }
+        if (changed) {
+          await db.meta.put({ key: 'archive-links', value: plain(nextList) });
+        }
+
+        const cfgRow = await db.meta.get('archive-template-config');
+        const curCfg = normalizeArchiveTemplateConfig(cfgRow?.value as Partial<Sct.ArchiveTemplateConfig> | undefined);
+        const curPinned = curCfg.pinnedFolders ?? [];
+        if (curPinned.length) {
+          let pinChanged = false;
+          const nextPinned = curPinned.map(p => {
+            for (const mv of moves) {
+              const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+              const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+              if (!from || !to || from === to) continue;
+              if (p === from) {
+                pinChanged = true;
+                return to;
+              }
+              if (p.startsWith(`${from}/`)) {
+                pinChanged = true;
+                return `${to}${p.slice(from.length)}`;
+              }
+            }
+            return p;
+          });
+          if (pinChanged) {
+            await db.meta.put({
+              key: 'archive-template-config',
+              value: plain(normalizeArchiveTemplateConfig({ ...curCfg, pinnedFolders: nextPinned }))
+            });
+          }
+        }
+      }),
+      '更新档案路径索引'
+    );
   }
 
   return {

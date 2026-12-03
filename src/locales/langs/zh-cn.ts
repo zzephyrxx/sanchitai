@@ -149,7 +149,7 @@ const local: App.I18n.Schema = {
         },
         'crm-frosted-glass': {
           name: '电子纸 (KONTUR 台账)',
-          desc: '100% 复刻 StyleKit KONTUR Ledger CRM：暖纸底幕 (#F4F2EC)、象牙白卡 (#FBFAF6)、0px 棱角分明与 #1E5C42 松林绿点睛'
+          desc: '暖纸底幕 (#F4F2EC)、象牙白卡 (#FBFAF6)、0px 棱角分明、#DAD5C8 瑞士台账线与 #BC0000 党建红点睛'
         }
       }
     },

@@ -233,6 +233,8 @@ declare namespace Sct {
     merged_into?: string;
     /** 被并入的事件 id 列表 */
     merged?: string[];
+    /** 关联的「本月必办」模板 ID（用于精确统计完成进度） */
+    monthly_task_id?: string;
     note?: string;
     identity?: string;
   }

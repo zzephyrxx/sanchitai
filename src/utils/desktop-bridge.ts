@@ -87,6 +87,25 @@ interface TauriInternalsLike {
   transformCallback?: (cb: (event: unknown) => void, once?: boolean) => number;
 }
 
+export function getLocalBridgeToken(): string {
+  if (typeof document === 'undefined') return '';
+  return document.querySelector('meta[name="sct-local-token"]')?.getAttribute('content')?.trim() || '';
+}
+
+export function getLocalBridgeHeaders(withJson = false): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Sct-Local': '1'
+  };
+  const token = getLocalBridgeToken();
+  if (token) {
+    headers['X-Sct-Token'] = token;
+  }
+  if (withJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+}
+
 const LOCAL_POST_HEADERS = {
   'Content-Type': 'application/json',
   'X-Sct-Local': '1'
@@ -169,7 +188,11 @@ async function fetchJsonWithTimeout<T>(url: string, init?: RequestInit, timeoutM
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { ...init, signal: controller.signal });
+    const mergedHeaders = {
+      ...getLocalBridgeHeaders(Boolean(init?.body)),
+      ...(init?.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers) ? init.headers : {})
+    };
+    const resp = await fetch(url, { ...init, headers: mergedHeaders, signal: controller.signal });
     if (!resp.ok) return null;
     return (await resp.json()) as T;
   } catch {

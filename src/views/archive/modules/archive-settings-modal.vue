@@ -130,42 +130,62 @@ async function handleOpenRootInOs() {
   }
 }
 
+watch(
+  () => tplForm.springStartMonth,
+  start => {
+    if (tplForm.springEndMonth < start) {
+      tplForm.springEndMonth = Math.min(11, start);
+    }
+  }
+);
+
 async function handleSaveTemplate() {
-  await workStore.saveArchiveTemplateConfig({
-    ...tplForm,
-    presetSubfolders: [...tplForm.presetSubfolders],
-    pinnedFolders: [...(workStore.archiveTemplateConfig.pinnedFolders ?? [])]
-  });
-  window.$message?.success('目录结构模板已保存');
-  emit('updated');
-  visible.value = false;
+  try {
+    await workStore.saveArchiveTemplateConfig({
+      ...tplForm,
+      springEndMonth: Math.max(tplForm.springStartMonth, tplForm.springEndMonth),
+      presetSubfolders: [...tplForm.presetSubfolders],
+      pinnedFolders: [...(workStore.archiveTemplateConfig.pinnedFolders ?? [])]
+    });
+    window.$message?.success('目录结构模板已保存');
+    emit('updated');
+    visible.value = false;
+  } catch (err) {
+    window.$message?.error(`保存模板失败：${(err as Error).message}`);
+  }
 }
 
 async function handleResetTemplate() {
-  const prevPinned = [...(workStore.archiveTemplateConfig.pinnedFolders ?? [])];
-  await workStore.saveArchiveTemplateConfig({
-    ...DEFAULT_ARCHIVE_TEMPLATE_CONFIG,
-    presetSubfolders: [...DEFAULT_ARCHIVE_TEMPLATE_CONFIG.presetSubfolders],
-    pinnedFolders: prevPinned
-  });
-  Object.assign(tplForm, {
-    ...DEFAULT_ARCHIVE_TEMPLATE_CONFIG,
-    presetSubfolders: [...DEFAULT_ARCHIVE_TEMPLATE_CONFIG.presetSubfolders]
-  });
-  window.$message?.success('已恢复系统默认目录模板');
-  emit('updated');
+  try {
+    const prevPinned = [...(workStore.archiveTemplateConfig.pinnedFolders ?? [])];
+    await workStore.saveArchiveTemplateConfig({
+      ...DEFAULT_ARCHIVE_TEMPLATE_CONFIG,
+      presetSubfolders: [...DEFAULT_ARCHIVE_TEMPLATE_CONFIG.presetSubfolders],
+      pinnedFolders: prevPinned
+    });
+    Object.assign(tplForm, {
+      ...DEFAULT_ARCHIVE_TEMPLATE_CONFIG,
+      presetSubfolders: [...DEFAULT_ARCHIVE_TEMPLATE_CONFIG.presetSubfolders]
+    });
+    window.$message?.success('已恢复系统默认目录模板');
+    emit('updated');
+  } catch (err) {
+    window.$message?.error(`恢复默认模板失败：${(err as Error).message}`);
+  }
 }
 
 async function handleInitCurrentSemester() {
   if (!props.backendAvailable || busy.value) return;
   busy.value = true;
   try {
-    await workStore.saveArchiveTemplateConfig({
+    const normalizedTpl = {
       ...tplForm,
+      springEndMonth: Math.max(tplForm.springStartMonth, tplForm.springEndMonth),
       presetSubfolders: [...tplForm.presetSubfolders],
       pinnedFolders: [...(workStore.archiveTemplateConfig.pinnedFolders ?? [])]
-    });
-    const { periodDir, monthDirs } = resolveCurrentPeriodMonthPaths(dayjs(), tplForm);
+    };
+    await workStore.saveArchiveTemplateConfig(normalizedTpl);
+    const { periodDir, monthDirs } = resolveCurrentPeriodMonthPaths(dayjs(), workStore.archiveTemplateConfig);
     for (const dir of monthDirs) {
       await createArchiveDir(dir);
     }

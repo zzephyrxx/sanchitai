@@ -120,6 +120,26 @@ export function cloneDefaultMonthlyTemplates(): Sct.MonthlyTaskTemplate[] {
   }));
 }
 
+/** 将任意时间字符串规范化为严格 `HH:mm`（兼容全角冒号与单位数小时），非法则回退 */
+export function normalizeStrictHHMM(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/：/g, ':');
+  const m = cleaned.match(/^(\d{1,2}):(\d{1,2})$/);
+  if (!m) return fallback;
+  const h = Number.parseInt(m[1], 10);
+  const min = Number.parseInt(m[2], 10);
+  if (Number.isNaN(h) || Number.isNaN(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return fallback;
+  }
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+export function hhmmToMinutes(hhmm: string): number | null {
+  const m = hhmm.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!m) return null;
+  return Number.parseInt(m[1], 10) * 60 + Number.parseInt(m[2], 10);
+}
+
 export function normalizeMonthlyTaskTemplates(raw: unknown): Sct.MonthlyTaskTemplate[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     return cloneDefaultMonthlyTemplates();
@@ -136,6 +156,14 @@ export function normalizeMonthlyTaskTemplates(raw: unknown): Sct.MonthlyTaskTemp
         item.cadence === 'custom'
           ? item.cadence
           : 'monthly';
+      const defaultStart = normalizeStrictHHMM(item.defaultStart, '14:00');
+      let defaultEnd = normalizeStrictHHMM(item.defaultEnd, '16:00');
+      const sMin = hhmmToMinutes(defaultStart) ?? 14 * 60;
+      const eMin = hhmmToMinutes(defaultEnd) ?? 16 * 60;
+      if (eMin <= sMin) {
+        const nextEnd = Math.min(sMin + 90, 23 * 60 + 45);
+        defaultEnd = `${String(Math.floor(nextEnd / 60)).padStart(2, '0')}:${String(nextEnd % 60).padStart(2, '0')}`;
+      }
       return {
         id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `mt-custom-${idx}`,
         title,
@@ -143,8 +171,8 @@ export function normalizeMonthlyTaskTemplates(raw: unknown): Sct.MonthlyTaskTemp
         kind: typeof item.kind === 'string' && item.kind.trim() ? item.kind.trim() : '其他',
         cadence,
         targetCount: typeof item.targetCount === 'number' && item.targetCount > 0 ? Math.round(item.targetCount) : 1,
-        defaultStart: typeof item.defaultStart === 'string' && item.defaultStart ? item.defaultStart : '14:00',
-        defaultEnd: typeof item.defaultEnd === 'string' && item.defaultEnd ? item.defaultEnd : '16:00',
+        defaultStart,
+        defaultEnd,
         defaultLocation:
           typeof item.defaultLocation === 'string' ? item.defaultLocation.trim() || undefined : undefined,
         defaultAgenda: Array.isArray(item.defaultAgenda)
@@ -210,9 +238,12 @@ export function getCadenceRangeForMonth(
   };
 }
 
-/** 判定某日程是否匹配对应必办模板（按细分类型或标题关键词） */
+/** 判定某日程是否匹配对应必办模板（优先按模板 ID 精确匹配，否则按细分类型或标题关键词） */
 export function doesEventMatchMonthlyTemplate(ev: Sct.CalEvent, tpl: Sct.MonthlyTaskTemplate): boolean {
-  if (ev.status === '已取消' || ev.merged_into) return false;
+  if (ev.status === '已取消') return false;
+  if (ev.monthly_task_id) {
+    return ev.monthly_task_id === tpl.id;
+  }
   const specificKinds = new Set(['支委会', '主题党日', '党小组会', '党员大会', '党课', '组织生活会', '民主评议']);
   if (tpl.kind && specificKinds.has(tpl.kind)) {
     return ev.kind === tpl.kind;

@@ -606,6 +606,8 @@ async function handleConfirmRosterExport(
       rosterExportShow.value = false;
       window.$message?.success('人员花名册已导出');
     }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
   } finally {
     rosterExporting.value = false;
   }

@@ -149,7 +149,7 @@ const local: App.I18n.Schema = {
         },
         'crm-frosted-glass': {
           name: 'E-Paper (KONTUR Ledger)',
-          desc: 'Swiss-ledger CRM workspace on warm paper (#F4F2EC), crisp 0px square cards (#FBFAF6), 1px rules (#DAD5C8) and forest green (#1E5C42)'
+          desc: 'Swiss-ledger workspace on warm paper (#F4F2EC), crisp 0px square cards (#FBFAF6), 1px rules (#DAD5C8) and Party Red (#BC0000)'
         }
       }
     },

@@ -16,6 +16,7 @@ import 'driver.js/dist/driver.css';
 import { ONBOARDING_CURRENT_VERSION } from '@/constants/workspace-presets';
 import { emitTourCommand, tourForcedExpandedKeys } from '@/utils/onboarding-bus';
 import { useAppStore } from '@/store/modules/app';
+import { useThemeStore } from '@/store/modules/theme';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { views as routeViews } from '@/router/elegant/imports';
 
@@ -157,6 +158,7 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
   const sessionId = ++activeSessionId;
 
   const appStore = useAppStore();
+  const themeStore = useThemeStore();
   const workStore = useWorkDataStore();
   const mods = workStore.workspaceConfig.enabledModules;
   const landingRoute = mods.calendar !== false ? '/calendar' : '/dashboard';
@@ -575,12 +577,18 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
           emitTourCommand('tour:cleanup');
           await router.push(step.route);
           if (isStale()) return;
+          // 当开启页面切换过渡动画（<Transition mode="out-in">）时，需等待新视图完成挂载后再发 beforeCommands
+          if (themeStore.page.animate) {
+            await sleep(340);
+            if (isStale()) return;
+          }
           await nextTick();
           if (isStale()) return;
           await nextFrame();
           if (isStale()) return;
-        } else if (needSiderExpand || menuChanged) {
-          await sleep(160);
+        }
+        if (needSiderExpand || menuChanged) {
+          await sleep(180);
           if (isStale()) return;
         }
 

@@ -670,6 +670,7 @@ function buildMonthlyPreset(tpl: Sct.MonthlyTaskTemplate, dateStr: string, overr
     kind: tpl.kind,
     location: tpl.defaultLocation,
     agenda: tpl.defaultAgenda ? [...tpl.defaultAgenda] : undefined,
+    monthly_task_id: tpl.id,
     note: tpl.note
   };
 }

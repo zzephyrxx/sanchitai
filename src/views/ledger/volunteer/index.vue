@@ -227,6 +227,8 @@ async function handleExportExcel(privacyMode: Sct.ExportPrivacyMode, target: 'ex
         window.$message?.success('《志愿时长公示表》双 Sheet Excel 已导出');
       }
     }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
   } finally {
     exporting.value = false;
   }

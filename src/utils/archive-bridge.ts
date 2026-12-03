@@ -4,7 +4,7 @@
  * 自动路由至 Tauri 原生 IPC（桌面窗口）或本机 127.0.0.1 微服务（浏览器打开模式），
  * 纯静态网页模式下返回明确的不可用降级信号。
  */
-import { invokeTauriCommand, useDesktopBridge } from '@/utils/desktop-bridge';
+import { getLocalBridgeHeaders, invokeTauriCommand, useDesktopBridge } from '@/utils/desktop-bridge';
 import { bytesToBase64 } from '@/utils/sctpack';
 
 export interface ArchiveEntry {
@@ -61,14 +61,27 @@ export interface ArchiveReadPreviewResult {
   base64?: string | null;
 }
 
-const LOCAL_POST_HEADERS = {
-  'Content-Type': 'application/json',
-  'X-Sct-Local': '1'
-};
+const MAX_BROWSER_UPLOAD_BYTES = 45 * 1024 * 1024;
 
 export function isArchiveBackendAvailable(): boolean {
   const { runtimeMode } = useDesktopBridge();
   return runtimeMode.value === 'tauri-desktop' || runtimeMode.value === 'tauri-browser';
+}
+
+function normalizeBridgeError(err: unknown, fallback: string): Error {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return new Error('档案服务响应超时，请稍后重试');
+  }
+  if (err instanceof Error) {
+    if (err.name === 'AbortError') {
+      return new Error('档案服务响应超时，请稍后重试');
+    }
+    return err.message ? err : new Error(fallback);
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return new Error(err.trim());
+  }
+  return new Error(fallback);
 }
 
 async function callArchiveApi<T extends { ok?: boolean; error?: string }>(
@@ -82,7 +95,12 @@ async function callArchiveApi<T extends { ok?: boolean; error?: string }>(
   const { runtimeMode, bridgeUrl } = useDesktopBridge();
 
   if (runtimeMode.value === 'tauri-desktop') {
-    const res = await invokeTauriCommand<T>(tauriCmd, tauriArgs);
+    let res: T | null;
+    try {
+      res = await invokeTauriCommand<T>(tauriCmd, tauriArgs);
+    } catch (err) {
+      throw normalizeBridgeError(err, '档案操作失败');
+    }
     if (!res) {
       throw new Error('桌面端档案服务未就绪');
     }
@@ -100,20 +118,35 @@ async function callArchiveApi<T extends { ok?: boolean; error?: string }>(
         method === 'POST'
           ? {
               method: 'POST',
-              headers: LOCAL_POST_HEADERS,
+              headers: getLocalBridgeHeaders(true),
               body: JSON.stringify(httpBody ?? {}),
               signal: controller.signal
             }
           : {
               method: 'GET',
+              headers: getLocalBridgeHeaders(false),
               signal: controller.signal
             };
       const resp = await fetch(`${bridgeUrl.value}${httpPath}`, init);
-      const json = (await resp.json()) as T;
-      if (!resp.ok || json.ok === false) {
-        throw new Error(json.error || `HTTP ${resp.status}`);
+      let json: T | null = null;
+      try {
+        json = (await resp.json()) as T;
+      } catch {
+        json = null;
+      }
+      if (!resp.ok || !json || json.ok === false) {
+        const msg =
+          json?.error ||
+          (resp.status === 503
+            ? '档案服务繁忙，请稍后重试'
+            : resp.status === 413
+              ? '文件体积超出单次传输上限（45 MB），请使用「导入文件」按钮导入大文件'
+              : `档案服务请求失败（HTTP ${resp.status}）`);
+        throw new Error(msg);
       }
       return json;
+    } catch (err) {
+      throw normalizeBridgeError(err, '档案服务通信异常');
     } finally {
       clearTimeout(timer);
     }
@@ -240,6 +273,9 @@ export async function writeArchiveBlob(
   blob: Blob,
   conflictMode: 'rename' | 'overwrite' | 'error' = 'rename'
 ): Promise<ArchiveEntry> {
+  if (blob.size > MAX_BROWSER_UPLOAD_BYTES) {
+    throw new Error('文件超过 45 MB，请改用「导入文件」按钮通过系统文件选择器直接导入');
+  }
   const buf = new Uint8Array(await blob.arrayBuffer());
   const base64 = bytesToBase64(buf);
   const res = await callArchiveApi<{ ok?: boolean; entry: ArchiveEntry; error?: string }>(
@@ -332,6 +368,9 @@ export async function restoreArchiveTrash(ids: string[]): Promise<MoveOutcome[]>
 }
 
 export async function emptyArchiveTrash(ids?: string[]): Promise<number> {
+  if (Array.isArray(ids) && ids.length === 0) {
+    return 0;
+  }
   const res = await callArchiveApi<{ ok?: boolean; removed?: number; error?: string }>(
     'archive_empty_trash',
     '/__sct_api/archive/trash/empty',

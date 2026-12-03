@@ -279,6 +279,10 @@ export async function ensureSeeded(): Promise<void> {
 const BUSINESS_META_KEYS = [
   'party-groups',
   'youth-committee-slots',
+  'committee-slots',
+  'monthly-task-templates',
+  'archive-template-config',
+  'archive-links',
   'point-rules',
   'point-schemes',
   'point-year-scheme',

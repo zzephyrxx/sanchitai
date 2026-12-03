@@ -151,8 +151,11 @@ function printSignIn() {
 // ---------------- 档案柜关联与留痕 ----------------
 const linkedFiles = computed(() => {
   if (!event.value) return [];
+  const baseId = event.value.id;
   return workStore.archiveLinks.filter(
-    item => (item.sourceModule === 'meetings' || item.sourceModule === 'calendar') && item.sourceId === event.value?.id
+    item =>
+      (item.sourceModule === 'meetings' || item.sourceModule === 'calendar') &&
+      (item.sourceId === baseId || Boolean(item.sourceId?.startsWith(`${baseId}-occ-`)))
   );
 });
 

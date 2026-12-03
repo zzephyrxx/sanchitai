@@ -12,6 +12,7 @@ import type { GuideChapter } from '@/constants/user-guide';
 import {
   DEFAULT_BRANCH_NAME,
   ONBOARDING_CURRENT_VERSION,
+  WORKSHOP_MODULES,
   normalizeWorkspaceConfig
 } from '@/constants/workspace-presets';
 import {
@@ -175,12 +176,27 @@ function goNextChapter() {
   }
 }
 
+function isRouteModuleDisabled(routePath: string): boolean {
+  const clean = routePath.replace(/^\//, '').replace(/\//g, '_');
+  const mod = WORKSHOP_MODULES.find(m => m.routeName === clean);
+  if (!mod) return false;
+  return !workStore.workspaceConfig.enabledModules[mod.key];
+}
+
 async function jumpToRoute(routePath: string) {
+  if (isRouteModuleDisabled(routePath)) {
+    window.$message?.warning('该功能模块当前已在「模块管理」中关闭，请先在左侧底部开启后再打开');
+    return;
+  }
   closeOnboardingGuide();
   await router.push(routePath);
 }
 
-function handlePlayAnimation(startStepId?: string) {
+function handlePlayAnimation(startStepId?: string, routePath?: string) {
+  if (routePath && isRouteModuleDisabled(routePath)) {
+    window.$message?.warning('该章节对应模块当前已关闭，请先在左下角「模块管理」中开启后再播放本章引导');
+    return;
+  }
   closeOnboardingGuide();
   window.setTimeout(() => {
     startSpotlightTour(startStepId);
@@ -390,7 +406,11 @@ function handlePlayAnimation(startStepId?: string) {
                 </p>
               </div>
               <div class="flex shrink-0 flex-wrap items-center gap-6px">
-                <NButton size="tiny" secondary @click="handlePlayAnimation(currentChapter.tourStepId)">
+                <NButton
+                  size="tiny"
+                  secondary
+                  @click="handlePlayAnimation(currentChapter.tourStepId, currentChapter.route)"
+                >
                   <template #icon><SvgIcon icon="lucide:play" /></template>
                   本章引导动画
                 </NButton>

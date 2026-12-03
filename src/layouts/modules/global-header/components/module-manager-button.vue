@@ -39,13 +39,24 @@ const groupedModules = computed(() =>
 );
 
 async function redirectIfCurrentRouteDisabled(nextEnabled: Record<Sct.OptionalModuleKey, boolean>) {
+  const disabledRouteNames = new Set(WORKSHOP_MODULES.filter(m => !nextEnabled[m.key]).map(m => m.routeName));
   const currentName = String(router.currentRoute.value.name ?? '');
-  const matchedMod = WORKSHOP_MODULES.find(m => m.routeName === currentName);
-  if (matchedMod && !nextEnabled[matchedMod.key]) {
-    await tabStore.removeTabByRouteName(currentName as RouteKey);
-    if (String(router.currentRoute.value.name ?? '') === currentName) {
-      await router.push({ name: 'dashboard' });
+  const currentIsDisabled = disabledRouteNames.has(currentName);
+
+  // 先跳转到安全常驻页，避免 removeTab 回退到已禁用的 homeTab（calendar）
+  if (currentIsDisabled) {
+    await router.push({ name: 'dashboard' });
+  }
+
+  for (const routeName of disabledRouteNames) {
+    if (tabStore.tabs.some(t => t.routeKey === routeName)) {
+      await tabStore.removeTabByRouteName(routeName as RouteKey);
     }
+  }
+
+  const afterName = String(router.currentRoute.value.name ?? '');
+  if (disabledRouteNames.has(afterName)) {
+    await router.push({ name: 'dashboard' });
   }
 }
 
