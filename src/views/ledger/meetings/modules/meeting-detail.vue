@@ -357,10 +357,15 @@ async function openLinkedFileOs(relPath: string) {
               <template #icon><SvgIcon icon="lucide:rotate-ccw" /></template>
               恢复计划
             </NButton>
-            <NButton v-if="event.status !== '已取消'" size="small" secondary @click="setStatus('已取消')">
-              <template #icon><SvgIcon icon="lucide:ban" /></template>
-              取消会议
-            </NButton>
+            <NPopconfirm v-if="event.status !== '已取消'" @positive-click="setStatus('已取消')">
+              <template #trigger>
+                <NButton size="small" secondary>
+                  <template #icon><SvgIcon icon="lucide:ban" /></template>
+                  取消会议
+                </NButton>
+              </template>
+              确定将本次会议标记为「已取消」吗？（将从三会一课列表隐藏，仍可在台历中恢复）
+            </NPopconfirm>
             <NButton v-if="event.status !== '已完成'" size="small" type="primary" @click="setStatus('已完成')">
               <template #icon><SvgIcon icon="lucide:check-circle-2" /></template>
               标记完成

@@ -84,7 +84,7 @@ watch(onboardingVisible, visible => {
   guideSearch.value = '';
 });
 
-async function commitSetup(runTourAfter: boolean) {
+async function executeCommitSetup(runTourAfter: boolean) {
   setupBusy.value = true;
   try {
     await workStore.setBranchName(setupForm.branchName.trim() || DEFAULT_BRANCH_NAME);
@@ -94,7 +94,7 @@ async function commitSetup(runTourAfter: boolean) {
     });
     if (setupForm.dataMode === 'clear_blank') {
       await clearAllData();
-      window.$message?.success('已完成初始化并清空演示数据');
+      window.$message?.success('已完成初始化并清空业务数据（清空前已自动留存快照）');
     } else {
       window.$message?.success('支部工作台初始化完成');
     }
@@ -107,6 +107,24 @@ async function commitSetup(runTourAfter: boolean) {
   } finally {
     setupBusy.value = false;
   }
+}
+
+async function commitSetup(runTourAfter: boolean) {
+  if (setupBusy.value) return;
+  if (setupForm.dataMode === 'clear_blank' && window.$dialog) {
+    const alreadyInited = Boolean(workStore.workspaceConfig.onboardingCompleted);
+    window.$dialog.warning({
+      title: alreadyInited ? '高危确认：清空当前全部业务数据' : '确认清空演示数据并从零起步',
+      content: alreadyInited
+        ? '你已完成了工作台初始化，继续执行将清空当前全部人员、台历、三会一课、党费、积分、谈话与文档数据（系统会自动在「设置 → 自动快照」中留存一份清空前快照）。确认要清空吗？'
+        : '将清空当前预置的演示数据并从空白工作台开始（系统会自动留存一份清空前快照）。确认继续吗？',
+      positiveText: '确认清空并继续',
+      negativeText: '取消',
+      onPositiveClick: () => executeCommitSetup(runTourAfter)
+    });
+    return;
+  }
+  await executeCommitSetup(runTourAfter);
 }
 
 async function handleCloseModal() {

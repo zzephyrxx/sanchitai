@@ -356,17 +356,15 @@ async function handleInitCurrentSemester() {
               <template #icon><SvgIcon icon="lucide:folder-cog" /></template>
               指定本机其他文件夹
             </NButton>
-            <NButton
-              v-if="archiveInfo?.isCustom"
-              size="small"
-              secondary
-              :loading="busy"
-              :disabled="!backendAvailable"
-              @click="handleResetDefaultRoot"
-            >
-              <template #icon><SvgIcon icon="lucide:rotate-ccw" /></template>
-              恢复默认（跟随数据目录）
-            </NButton>
+            <NPopconfirm v-if="archiveInfo?.isCustom" @positive-click="handleResetDefaultRoot">
+              <template #trigger>
+                <NButton size="small" secondary :loading="busy" :disabled="!backendAvailable">
+                  <template #icon><SvgIcon icon="lucide:rotate-ccw" /></template>
+                  恢复默认（跟随数据目录）
+                </NButton>
+              </template>
+              确定恢复为默认档案目录（跟随三尺台数据目录）吗？
+            </NPopconfirm>
             <NButton size="small" secondary :disabled="!backendAvailable" @click="handleOpenRootInOs">
               <template #icon><SvgIcon icon="lucide:external-link" /></template>
               在系统文件管理器中打开
@@ -384,9 +382,12 @@ async function handleInitCurrentSemester() {
 
     <template #footer>
       <div class="flex items-center justify-between gap-8px">
-        <NButton v-if="activeTab === 'template'" size="small" quaternary @click="handleResetTemplate">
-          恢复默认模板
-        </NButton>
+        <NPopconfirm v-if="activeTab === 'template'" @positive-click="handleResetTemplate">
+          <template #trigger>
+            <NButton size="small" quaternary>恢复默认模板</NButton>
+          </template>
+          确定恢复为系统默认目录结构模板？（自定义命名规则与预设子目录将被覆盖，已置顶文件夹不受影响）
+        </NPopconfirm>
         <span v-else />
         <div class="flex items-center gap-8px">
           <NButton size="small" @click="visible = false">关闭</NButton>

@@ -477,13 +477,37 @@ async function createManualSnapshot() {
   window.$message?.success(`手动快照已创建（环形保留最近 ${BACKUP_RING_SIZE} 份）`);
 }
 
-async function restoreSnapshot(key: string) {
-  const ring = await listBackupRing();
-  const target = ring.find(r => r.key === key);
-  if (!target) return;
-  await importBackup(target.shape);
-  await listSnapshots();
-  window.$message?.success('已恢复所选快照（恢复前已自动快照当前数据）');
+const restoreSnapModalShow = ref(false);
+const pendingRestoreSnap = ref<SnapItem | null>(null);
+const restoringSnap = ref(false);
+
+function openRestoreSnapshotConfirm(item: SnapItem) {
+  pendingRestoreSnap.value = item;
+  restoreSnapModalShow.value = true;
+}
+
+async function confirmRestoreSnapshot() {
+  if (!pendingRestoreSnap.value || restoringSnap.value) return;
+  restoringSnap.value = true;
+  try {
+    const ring = await listBackupRing();
+    const target = ring.find(r => r.key === pendingRestoreSnap.value?.key);
+    if (!target) {
+      window.$message?.warning('未找到该本地快照，请刷新快照列表后重试');
+      restoreSnapModalShow.value = false;
+      pendingRestoreSnap.value = null;
+      return;
+    }
+    await importBackup(target.shape);
+    restoreSnapModalShow.value = false;
+    pendingRestoreSnap.value = null;
+    await listSnapshots();
+    window.$message?.success('已恢复所选快照（恢复前已自动快照当前数据）');
+  } catch (err) {
+    window.$message?.error(`恢复快照失败：${(err as Error).message}`);
+  } finally {
+    restoringSnap.value = false;
+  }
 }
 
 const deleteSnapModalShow = ref(false);
@@ -639,7 +663,7 @@ onBeforeUnmount(() => {
                     <div class="truncate text-11px text-gray-500">{{ s.counts }}</div>
                   </div>
                   <div class="flex shrink-0 items-center gap-4px">
-                    <NButton size="tiny" secondary type="primary" @click="restoreSnapshot(s.key)">
+                    <NButton size="tiny" secondary type="primary" @click="openRestoreSnapshotConfirm(s)">
                       {{ bi('恢复', 'Restore') }}
                     </NButton>
                     <NButton size="tiny" quaternary type="error" @click="openDeleteSnapshotConfirm(s)">
@@ -677,7 +701,7 @@ onBeforeUnmount(() => {
                     <div class="truncate text-11px text-gray-500">{{ s.counts }}</div>
                   </div>
                   <div class="flex shrink-0 items-center gap-4px">
-                    <NButton size="tiny" secondary type="primary" @click="restoreSnapshot(s.key)">
+                    <NButton size="tiny" secondary type="primary" @click="openRestoreSnapshotConfirm(s)">
                       {{ bi('恢复', 'Restore') }}
                     </NButton>
                     <NButton size="tiny" quaternary type="error" @click="openDeleteSnapshotConfirm(s)">
@@ -1398,6 +1422,47 @@ onBeforeUnmount(() => {
         <div class="flex justify-end gap-8px">
           <NButton @click="lockPwdShow = false">取消</NButton>
           <NButton type="primary" @click="handlePwdChange">保存</NButton>
+        </div>
+      </template>
+    </NModal>
+
+    <!-- 快照恢复：二次确认弹窗 -->
+    <NModal
+      v-model:show="restoreSnapModalShow"
+      preset="card"
+      :title="bi('确认恢复本地快照', 'Confirm Snapshot Restore')"
+      class="w-460px"
+      :mask-closable="false"
+    >
+      <div class="flex flex-col gap-10px text-13px leading-relaxed">
+        <NAlert type="warning" :show-icon="true">
+          {{
+            bi(
+              '恢复快照将使用该历史版本的数据覆盖当前全部业务台账。恢复前系统会自动为当前数据生成一份自动快照，以防误操作。',
+              'Restoring will overwrite all current workspace data with this snapshot. An automatic backup of your current state will be saved first.'
+            )
+          }}
+        </NAlert>
+        <div v-if="pendingRestoreSnap" class="rounded-8px bg-[var(--sct-soft)] px-12px py-10px">
+          <div class="flex flex-wrap items-center gap-6px">
+            <span class="font-bold font-mono">{{ pendingRestoreSnap.ts.replace('T', ' ').slice(0, 19) }}</span>
+            <NTag size="tiny" :bordered="false" round>
+              {{ pendingRestoreSnap.kind === 'manual' ? bi('手动快照', 'Manual') : bi('自动快照', 'Auto') }}
+            </NTag>
+            <NTag v-if="pendingRestoreSnap.label" size="tiny" type="success" :bordered="false" round>
+              {{ pendingRestoreSnap.label }}
+            </NTag>
+          </div>
+          <div class="mt-4px text-12px text-gray-500">{{ pendingRestoreSnap.counts }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-8px">
+          <NButton @click="restoreSnapModalShow = false">{{ bi('取消', 'Cancel') }}</NButton>
+          <NButton type="warning" :loading="restoringSnap" @click="confirmRestoreSnapshot">
+            <template #icon><SvgIcon icon="lucide:history" /></template>
+            {{ bi('确认恢复快照', 'Confirm Restore') }}
+          </NButton>
         </div>
       </template>
     </NModal>

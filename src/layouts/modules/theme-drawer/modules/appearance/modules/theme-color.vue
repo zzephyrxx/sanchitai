@@ -87,10 +87,15 @@ const swatches: string[] = [
       </div>
     </SettingItem>
     <div class="pt-4px">
-      <NButton block size="small" secondary @click="handleResetColors">
-        <template #icon><SvgIcon icon="lucide:rotate-ccw" /></template>
-        {{ bi('重置主题颜色', 'Reset Theme Colors') }}
-      </NButton>
+      <NPopconfirm @positive-click="handleResetColors">
+        <template #trigger>
+          <NButton block size="small" secondary>
+            <template #icon><SvgIcon icon="lucide:rotate-ccw" /></template>
+            {{ bi('重置主题颜色', 'Reset Theme Colors') }}
+          </NButton>
+        </template>
+        {{ bi('确定将自定义主题颜色重置为当前皮肤默认配色吗？', 'Reset custom colors to active skin defaults?') }}
+      </NPopconfirm>
     </div>
   </div>
 </template>

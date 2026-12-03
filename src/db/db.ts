@@ -779,8 +779,16 @@ export async function importBackup(shape: BackupShape): Promise<void> {
   await replaceDataFromSync(shape);
 }
 
-/** 清空全部业务数据（保留 meta 备份、工作台配置与种子标记，并保留材料库内置默认模板） */
+/** 清空全部业务数据（清空前若库内有数据则自动留存一份自动快照；保留 meta 备份、工作台配置与内置默认模板） */
 export async function clearAllData(): Promise<void> {
+  try {
+    const [mCount, eCount, dCount] = await Promise.all([db.members.count(), db.calEvents.count(), db.docs.count()]);
+    if (mCount > 0 || eCount > 0 || dCount > 0) {
+      await pushBackupRing('auto', '清空业务数据前自动快照');
+    }
+  } catch {
+    /* 快照留存失败不阻断用户主动清空 */
+  }
   const builtins = getBuiltinDocTemplates();
   await db.transaction(
     'rw',

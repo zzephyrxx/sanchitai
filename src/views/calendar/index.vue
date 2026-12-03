@@ -301,6 +301,27 @@ function findEventElementById(eventId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-cal-event-id="${escaped}"]`);
 }
 
+function handleHoverDeleteClick(ev: Sct.CalEvent) {
+  const isRecurring = ev.id.includes('-occ-') || Boolean(ev.recurrence);
+  if (!isRecurring || !window.$dialog) {
+    triggerPaperTearDelete(ev);
+    return;
+  }
+  const sourceEl = hoverCard.sourceEl;
+  dismissHoverPopover(true);
+  window.$dialog.warning({
+    title: isEn.value ? 'Delete Recurring Series' : '确认删除重复日程',
+    content: isEn.value
+      ? `"${ev.title}" is a recurring event. Deleting it will remove the entire recurrence series. Continue?`
+      : `「${ev.title}」为重复日程，删除将移除整条重复规则（所有重复日期均会移除）。确认删除吗？`,
+    positiveText: isEn.value ? 'Delete Series' : '确认删除整条规则',
+    negativeText: isEn.value ? 'Cancel' : '取消',
+    onPositiveClick: () => {
+      triggerPaperTearDelete(ev, sourceEl);
+    }
+  });
+}
+
 function triggerPaperTearDelete(ev: Sct.CalEvent, explicitEl?: HTMLElement | null) {
   if (tearFx.active) return;
   const targetEl = explicitEl ?? hoverCard.sourceEl ?? findEventElementById(ev.id);
@@ -308,7 +329,10 @@ function triggerPaperTearDelete(ev: Sct.CalEvent, explicitEl?: HTMLElement | nul
   dismissHoverPopover(true);
   hoverCard.event = null;
 
-  const snapshot: Sct.CalEvent = JSON.parse(JSON.stringify(ev));
+  // 若为重复日程投影实例，快照底层母事件以确保 5 秒撤销可完整恢复整条重复规则
+  const baseId = ev.id.includes('-occ-') ? ev.id.split('-occ-')[0] : ev.id;
+  const baseEvent = workStore.calEvents.find(c => c.id === baseId) ?? ev;
+  const snapshot: Sct.CalEvent = JSON.parse(JSON.stringify(baseEvent));
   const palette = EVENT_CATEGORY_COLORS[ev.category] ?? {
     color: '#A81C24',
     soft: 'rgba(168, 28, 36, 0.12)'
@@ -1271,7 +1295,7 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
                   quaternary
                   type="error"
                   :title="isEn ? 'Delete Event' : '删除此日程'"
-                  @click="triggerPaperTearDelete(hoverCard.event)"
+                  @click="handleHoverDeleteClick(hoverCard.event)"
                 >
                   <template #icon><SvgIcon icon="lucide:trash-2" /></template>
                 </NButton>

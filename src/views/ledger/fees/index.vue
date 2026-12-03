@@ -674,10 +674,20 @@ const owedMemberNames = computed(() => {
             <template #icon><SvgIcon icon="lucide:check-check" /></template>
             {{ bi('批量标记已缴', 'Batch Mark Paid') }}
           </NButton>
-          <NButton type="primary" size="small" @click="generateMonth">
-            <template #icon><SvgIcon icon="lucide:user-check" /></template>
-            {{ bi('生成本月名单', 'Generate Monthly List') }}
-          </NButton>
+          <NPopconfirm @positive-click="generateMonth">
+            <template #trigger>
+              <NButton type="primary" size="small">
+                <template #icon><SvgIcon icon="lucide:user-check" /></template>
+                {{ bi('生成本月名单', 'Generate Monthly List') }}
+              </NButton>
+            </template>
+            {{
+              bi(
+                `确认为 ${currentMonth} 批量补录尚未生成党费记录的在册党员吗？（已缴记录不会被覆盖）`,
+                `Generate unpaid fee entries for ${currentMonth} for missing active members?`
+              )
+            }}
+          </NPopconfirm>
         </div>
       </template>
 

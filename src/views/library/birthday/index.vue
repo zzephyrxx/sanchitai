@@ -300,7 +300,7 @@ function applyMemberToForm(memberId: string | null) {
   window.$message?.success(`已载入「${m.name}」同志的入党信息`);
 }
 
-function importAllMembersToRoster() {
+function doImportAllMembersToRoster() {
   const source = partyMembers.value;
   if (!source.length) {
     window.$message?.info('暂无在册党员数据');
@@ -318,6 +318,27 @@ function importAllMembersToRoster() {
   persistNow();
   scheduleRender();
   window.$message?.success(`已从在册台账载入 ${source.length} 名党员到批量名单`);
+}
+
+function importAllMembersToRoster() {
+  const source = partyMembers.value;
+  if (!source.length) {
+    window.$message?.info('暂无在册党员数据');
+    return;
+  }
+  if (roster.value.length > 0 && window.$dialog) {
+    window.$dialog.warning({
+      title: '确认覆盖批量名单',
+      content: `当前批量名单已有 ${roster.value.length} 人（包含已撰写的专属寄语），载入全部 ${source.length} 名在册党员将覆盖现有名单且无法撤销。确认继续吗？`,
+      positiveText: '确认覆盖载入',
+      negativeText: '取消',
+      onPositiveClick: () => {
+        doImportAllMembersToRoster();
+      }
+    });
+    return;
+  }
+  doImportAllMembersToRoster();
 }
 
 // ---------------- 字号与烫金滑块计算属性 ----------------
@@ -1018,9 +1039,14 @@ async function handleBatchExport() {
               <NInput v-model:value="row.joinDate" size="tiny" class="w-122px shrink-0" placeholder="YYYY-MM-DD">
                 <template #prefix><SvgIcon icon="lucide:calendar" class="text-12px text-gray-400" /></template>
               </NInput>
-              <NButton size="tiny" quaternary type="error" title="移除此行" @click="removeRosterRow(idx)">
-                <template #icon><SvgIcon icon="lucide:x" /></template>
-              </NButton>
+              <NPopconfirm @positive-click="removeRosterRow(idx)">
+                <template #trigger>
+                  <NButton size="tiny" quaternary type="error" title="移除此行">
+                    <template #icon><SvgIcon icon="lucide:x" /></template>
+                  </NButton>
+                </template>
+                确认移除「{{ row.name.trim() || `第 ${idx + 1} 行` }}」及其寄语吗？
+              </NPopconfirm>
             </div>
 
             <!-- 第 2 行：专属寄语编辑区（醒目标明当前撰写对象，聚焦自动切换右侧内页预览） -->

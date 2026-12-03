@@ -101,7 +101,7 @@ watch([() => props.memberId, () => props.year], () => {
   recordModalShow.value = false;
 });
 
-async function handleToggleVeto(val: boolean) {
+async function applyToggleVeto(val: boolean) {
   if (!props.memberId) return;
   vetoActiveDraft.value = val;
   if (!val) {
@@ -112,6 +112,23 @@ async function handleToggleVeto(val: boolean) {
     await workStore.setPointVeto(props.memberId, props.year, true, vetoReasonDraft.value);
     window.$message?.warning('已标记一票否决：本年度基础分已归零');
   }
+}
+
+function handleToggleVeto(val: boolean) {
+  if (!props.memberId) return;
+  if (!window.$dialog) {
+    void applyToggleVeto(val);
+    return;
+  }
+  window.$dialog.warning({
+    title: val ? '确认启用一票否决' : '确认解除一票否决',
+    content: val
+      ? `确定对当前成员启用 ${props.year} 年度「一票否决」吗？启用后基础分（60 分）将立即归零并标记不合格预警。`
+      : `确定解除当前成员 ${props.year} 年度的「一票否决」标记吗？已填写的否决事由将被清空。`,
+    positiveText: val ? '确认启用' : '确认解除',
+    negativeText: '取消',
+    onPositiveClick: () => applyToggleVeto(val)
+  });
 }
 
 async function saveVetoReason() {

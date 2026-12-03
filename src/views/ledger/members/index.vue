@@ -1495,9 +1495,17 @@ async function handleMemberMoreAction(row: MemberRow, key: string) {
   if (key === 'floating') {
     openFloatingModal(row.id);
   } else if (key === 'audit') {
-    await workStore.markMemberIncomingAudit(row.id, '');
-    lifecycleScope.value = 'incoming_audit';
-    window.$message?.success(`已将「${row.name}」加入转入档案核查矩阵`);
+    window.$dialog?.warning({
+      title: '确认加入转入档案核查',
+      content: `确定将「${row.name}」移入「转入待核查」吗？该成员将暂时移出当前在册花名册（若有冲突的在途转接记录将被取消）。`,
+      positiveText: '确认加入核查',
+      negativeText: '取消',
+      onPositiveClick: async () => {
+        await workStore.markMemberIncomingAudit(row.id, '');
+        lifecycleScope.value = 'incoming_audit';
+        window.$message?.success(`已将「${row.name}」加入转入档案核查矩阵`);
+      }
+    });
   } else if (key === 'stop') {
     openStopArchiveModal(row.id);
   } else if (key === 'delete') {
@@ -2057,13 +2065,12 @@ async function handleRestoreMember(id: string, name: string) {
               >
                 记联系日志
               </NButton>
-              <NButton
-                size="tiny"
-                class="sct-op-btn sct-op-btn--neutral"
-                @click="handleRestoreMember(row.member.id, row.member.name)"
-              >
-                结束流动回归
-              </NButton>
+              <NPopconfirm @positive-click="handleRestoreMember(row.member.id, row.member.name)">
+                <template #trigger>
+                  <NButton size="tiny" class="sct-op-btn sct-op-btn--neutral">结束流动回归</NButton>
+                </template>
+                确认结束「{{ row.member.name }}」的流动状态并恢复为在册正常吗？
+              </NPopconfirm>
             </div>
           </div>
         </div>
@@ -2124,13 +2131,12 @@ async function handleRestoreMember(id: string, name: string) {
                     <NButton size="tiny" class="sct-op-btn sct-op-btn--info" @click="openCard(m.id)">
                       历史全景卡
                     </NButton>
-                    <NButton
-                      size="tiny"
-                      class="sct-op-btn sct-op-btn--neutral"
-                      @click="handleRestoreMember(m.id, m.name)"
-                    >
-                      恢复在册
-                    </NButton>
+                    <NPopconfirm @positive-click="handleRestoreMember(m.id, m.name)">
+                      <template #trigger>
+                        <NButton size="tiny" class="sct-op-btn sct-op-btn--neutral">恢复在册</NButton>
+                      </template>
+                      确认将「{{ m.name }}」从历史归档恢复为在册正常吗？（归档标记将被清除）
+                    </NPopconfirm>
                   </div>
                 </td>
               </tr>
