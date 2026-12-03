@@ -4,10 +4,9 @@ export const themeSettings: App.Theme.ThemeSetting = {
   grayscale: false,
   colourWeakness: false,
   recommendColor: false,
-  // 主色改用墨色（中式简约：红仅作点睛/语义色，不再全局铺开）
-  // 深色模式下 primary 在主题 store 中按 preset 覆写（默认→靛蓝 #4F6EF7；纸感→亮朱砂）
+  // 全局默认主色统一为党建深红 #BC0000（深色模式在 theme store 中自动提亮为 #E03A3A）
   themePreset: 'default' as UnionKey.ThemePreset,
-  themeColor: '#2B2926',
+  themeColor: '#BC0000',
   themeRadius: 6,
   density: 'comfortable',
   fontConfig: {

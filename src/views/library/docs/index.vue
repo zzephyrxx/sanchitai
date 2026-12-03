@@ -3,7 +3,8 @@ import { computed, h, nextTick, onMounted, reactive, ref } from 'vue';
 import { NButton, NDropdown, NPopconfirm, NTag } from 'naive-ui';
 import type { DataTableColumns, DropdownOption } from 'naive-ui';
 import dayjs from 'dayjs';
-import { exportOfficialDocx } from '@/utils/official-docx';
+import { promptSaveToArchive } from '@/utils/archive-bus';
+import { buildOfficialDocxBlob, exportOfficialDocx } from '@/utils/official-docx';
 import { saveFileWithPicker } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSvgIcon } from '@/hooks/common/icon';
@@ -205,6 +206,34 @@ async function exportDocWord(title: string, body: string) {
     window.$message?.error(`导出 .docx 失败：${(err as Error).message}`);
   }
 }
+
+async function archiveDocToCabinet(format: 'word' | 'md', title: string, body: string, docId?: string) {
+  const safeName = title.trim() || '党支部工作材料';
+  if (format === 'word') {
+    await promptSaveToArchive({
+      blobOrFactory: () => buildOfficialDocxBlob(safeName, body),
+      suggestedName: `${safeName}.docx`,
+      sourceModule: 'docs',
+      sourceId: docId,
+      sourceLabel: safeName,
+      defaultTags: ['公文材料']
+    });
+    return;
+  }
+  await promptSaveToArchive({
+    blobOrFactory: new Blob([body], { type: 'text/markdown;charset=utf-8' }),
+    suggestedName: `${safeName}.md`,
+    sourceModule: 'docs',
+    sourceId: docId,
+    sourceLabel: safeName,
+    defaultTags: ['公文材料']
+  });
+}
+
+const archiveCabinetMenuOptions: DropdownOption[] = [
+  { label: '存为国标公文 (.docx)', key: 'word', icon: SvgIconVNode({ icon: 'lucide:file-text', fontSize: 13 }) },
+  { label: '存为 Markdown (.md)', key: 'md', icon: SvgIconVNode({ icon: 'lucide:file-code', fontSize: 13 }) }
+];
 
 async function copyDocText(body: string) {
   try {
@@ -574,13 +603,26 @@ function colHeader(icon: string, text: string) {
 }
 
 const exportMenuOptions: DropdownOption[] = [
+  {
+    label: '存入档案柜 (.docx)',
+    key: 'archive-word',
+    icon: SvgIconVNode({ icon: 'lucide:folder-tree', fontSize: 13 })
+  },
+  {
+    label: '存入档案柜 (.md)',
+    key: 'archive-md',
+    icon: SvgIconVNode({ icon: 'lucide:folder-input', fontSize: 13 })
+  },
+  { type: 'divider', key: 'div-archive' },
   { label: '导出标准公文 (.docx)', key: 'word', icon: SvgIconVNode({ icon: 'lucide:file-text', fontSize: 13 }) },
   { label: '导出 Markdown (.md)', key: 'md', icon: SvgIconVNode({ icon: 'lucide:file-code', fontSize: 13 }) },
   { label: '复制全文', key: 'copy', icon: SvgIconVNode({ icon: 'lucide:copy', fontSize: 13 }) }
 ];
 
 function handleDocExportAction(key: string, doc: Sct.Doc) {
-  if (key === 'word') void exportDocWord(doc.title, doc.body);
+  if (key === 'archive-word') void archiveDocToCabinet('word', doc.title, doc.body, doc.id);
+  else if (key === 'archive-md') void archiveDocToCabinet('md', doc.title, doc.body, doc.id);
+  else if (key === 'word') void exportDocWord(doc.title, doc.body);
   else if (key === 'md') void exportDocMarkdown(doc.title, doc.body);
   else if (key === 'copy') void copyDocText(doc.body);
 }
@@ -1071,6 +1113,16 @@ const docsColumns = computed<DataTableColumns<Sct.Doc>>(() => [
               <template #icon><SvgIcon icon="lucide:file-text" /></template>
               导出公文 (.docx)
             </NButton>
+            <NDropdown
+              trigger="click"
+              :options="archiveCabinetMenuOptions"
+              @select="key => archiveDocToCabinet(key as 'word' | 'md', createDocTitle, previewBody)"
+            >
+              <NButton size="small" secondary type="info">
+                <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+                存入档案柜
+              </NButton>
+            </NDropdown>
             <NButton type="primary" size="small" @click="saveFromTemplateToArchive">
               <template #icon><SvgIcon icon="lucide:archive" /></template>
               存入归档
@@ -1192,6 +1244,18 @@ const docsColumns = computed<DataTableColumns<Sct.Doc>>(() => [
               <template #icon><SvgIcon icon="lucide:file-text" /></template>
               导出公文 (.docx)
             </NButton>
+            <NDropdown
+              trigger="click"
+              :options="archiveCabinetMenuOptions"
+              @select="
+                key => archiveDocToCabinet(key as 'word' | 'md', docForm.title, docForm.body, docForm.id || undefined)
+              "
+            >
+              <NButton size="small" secondary type="info">
+                <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+                存入档案柜
+              </NButton>
+            </NDropdown>
             <NButton size="small" type="primary" @click="handleSaveDocEditor">
               <template #icon><SvgIcon icon="lucide:save" /></template>
               {{ docEditorMode === 'edit' ? '保存修改' : '存入归档' }}

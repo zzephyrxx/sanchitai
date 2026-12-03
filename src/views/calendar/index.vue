@@ -14,9 +14,10 @@ import type {
 import zhCnLocale from '@fullcalendar/core/locales/zh-cn';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import interactionPlugin from '@fullcalendar/interaction';
-import type { DateClickArg, EventResizeDoneArg } from '@fullcalendar/interaction';
+import type { DateClickArg, DropArg, EventResizeDoneArg } from '@fullcalendar/interaction';
 import timeGridPlugin from '@fullcalendar/timegrid';
 import FullCalendar from '@fullcalendar/vue3';
+import { computeTemplateDurationMinutes } from '@/constants/monthly-tasks';
 import { EVENT_CATEGORY_COLORS } from '@/constants/sanchitai';
 import { onTourCommand } from '@/utils/onboarding-bus';
 import { $t } from '@/locales';
@@ -25,6 +26,9 @@ import { useWorkDataStore } from '@/store/modules/work-data';
 import EmptyFancy from '@/components/custom/empty-fancy.vue';
 import EventDetailDrawer from './modules/event-detail-drawer.vue';
 import EventEditModal from './modules/event-edit-modal.vue';
+import type { EventEditPreset } from './modules/event-edit-modal.vue';
+import MonthlyChecklistCard from './modules/monthly-checklist-card.vue';
+import MonthlyTemplateModal from './modules/monthly-template-modal.vue';
 
 defineOptions({ name: 'CalendarPage' });
 
@@ -69,10 +73,17 @@ const currentView = ref<CalViewType>('timeGridWeek');
 const lastRangeStart = ref(dayjs());
 const lastRangeEnd = ref(dayjs());
 
-const currentTitle = computed(() => {
+const viewedMidDate = computed(() => {
   const start = lastRangeStart.value;
   const end = lastRangeEnd.value;
-  const mid = start.add(Math.floor(end.diff(start, 'day') / 2), 'day');
+  return start.add(Math.floor(end.diff(start, 'day') / 2), 'day');
+});
+
+const viewedYear = computed(() => viewedMidDate.value.year());
+const viewedMonth = computed(() => viewedMidDate.value.month());
+
+const currentTitle = computed(() => {
+  const mid = viewedMidDate.value;
   return isEn.value ? mid.format('MMM YYYY') : mid.format('YYYY年 M月');
 });
 
@@ -407,6 +418,7 @@ const calendarOptions = ref<CalendarOptions>({
   allDayText: '全天',
   nowIndicator: true,
   editable: true,
+  droppable: true,
   eventStartEditable: true,
   eventDurationEditable: true,
   selectable: true,
@@ -507,6 +519,9 @@ const calendarOptions = ref<CalendarOptions>({
     isDraggingEvent.value = false;
     dismissHoverPopover();
     openMoveConfirm(info, 'resize');
+  },
+  drop(info: DropArg) {
+    handleMonthlyDrop(info);
   }
 });
 
@@ -621,10 +636,72 @@ function handleCalendarPointerDown(e: PointerEvent) {
   }
 }
 
-// ---------------- 新建 / 编辑 / 详情 ----------------
+// ---------------- 新建 / 编辑 / 详情 / 本月必办拖拽排期 ----------------
 const editModalShow = ref(false);
 const editModalEvent = ref<Sct.CalEvent | null>(null);
-const editModalPreset = ref<{ date: string; start_time: string; end_time: string } | null>(null);
+const editModalPreset = ref<EventEditPreset | null>(null);
+const monthlyTplModalShow = ref(false);
+const sideDrawerShow = ref(false);
+
+function buildMonthlyPreset(tpl: Sct.MonthlyTaskTemplate, dateStr: string, overrideStart?: string): EventEditPreset {
+  const d = dayjs(dateStr);
+  let startTime = tpl.defaultStart || '14:00';
+  let endTime = tpl.defaultEnd || '16:00';
+
+  if (overrideStart) {
+    const mins = computeTemplateDurationMinutes(tpl);
+    const [h, m] = overrideStart.split(':').map(Number);
+    const startTotal = (h || 0) * 60 + (m || 0);
+    const endTotal = Math.min(startTotal + mins, 23 * 60);
+    startTime = overrideStart;
+    endTime = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
+  }
+
+  const monthLabel = `${d.month() + 1}月`;
+  const titleWithMonth =
+    tpl.cadence === 'monthly' && !tpl.title.includes('月') ? `${tpl.title}（${monthLabel}）` : tpl.title;
+
+  return {
+    date: dateStr,
+    start_time: startTime,
+    end_time: endTime,
+    title: titleWithMonth,
+    category: tpl.category,
+    kind: tpl.kind,
+    location: tpl.defaultLocation,
+    agenda: tpl.defaultAgenda ? [...tpl.defaultAgenda] : undefined,
+    note: tpl.note
+  };
+}
+
+function handleMonthlyDrop(info: DropArg) {
+  dismissHoverPopover(true);
+  const tplId = info.draggedEl.dataset.monthlyTplId;
+  if (!tplId) return;
+  const tpl = workStore.monthlyTaskTemplates.find(t => t.id === tplId);
+  if (!tpl) return;
+
+  const droppedDate = dayjs(info.date);
+  const dateStr = droppedDate.format('YYYY-MM-DD');
+  const useDroppedSlotTime = !info.allDay && info.view.type !== 'dayGridMonth';
+  const overrideStart = useDroppedSlotTime ? droppedDate.format('HH:mm') : undefined;
+
+  editModalEvent.value = null;
+  editModalPreset.value = buildMonthlyPreset(tpl, dateStr, overrideStart);
+  editModalShow.value = true;
+}
+
+function openCreateFromMonthlyTemplate(tpl: Sct.MonthlyTaskTemplate) {
+  sideDrawerShow.value = false;
+  const now = dayjs();
+  const targetDate =
+    now.year() === viewedYear.value && now.month() === viewedMonth.value
+      ? now.format('YYYY-MM-DD')
+      : dayjs(new Date(viewedYear.value, viewedMonth.value, 10)).format('YYYY-MM-DD');
+  editModalEvent.value = null;
+  editModalPreset.value = buildMonthlyPreset(tpl, targetDate);
+  editModalShow.value = true;
+}
 
 function openCreate(dateStr: string, hour: number, minute: number) {
   const snapped = Math.round(minute / 15) * 15;
@@ -684,7 +761,6 @@ async function quickRestorePlan(ev: Sct.CalEvent) {
 const calPageRef = ref<HTMLElement | null>(null);
 const { width: calPageWidth } = useElementSize(calPageRef);
 const isNarrowCalendar = computed(() => calPageWidth.value > 0 && calPageWidth.value < 960);
-const sideDrawerShow = ref(false);
 
 watch(isNarrowCalendar, narrow => {
   if (!narrow) {
@@ -845,7 +921,7 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
       data-tour="calendar-sidebar"
       class="cal-sidebar-pane flex flex-shrink-0 flex-col gap-12px overflow-y-auto"
     >
-      <!-- 1. 今日日程 -->
+      <!-- 1. 今日日程（紧凑限高，避免挤压下方「本月必办」显示空间） -->
       <NCard :bordered="false" size="small" class="rounded-16px">
         <template #header>
           <div class="flex items-center gap-6px text-14px font-bold">
@@ -855,7 +931,7 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
         </template>
         <template #header-extra>
           <div class="flex items-center gap-4px">
-            <span v-if="todayEvents.length > 6" class="text-11px text-gray-400">
+            <span v-if="todayEvents.length > 2" class="text-11px text-gray-400">
               {{ isEn ? 'Scroll' : '可滚动' }}
             </span>
             <NTag size="tiny" :bordered="false" round>{{ todayEvents.length }} {{ $t('sct.common.items') }}</NTag>
@@ -870,14 +946,14 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
         />
         <div
           v-else
-          class="cal-today-list flex flex-col gap-8px"
-          :class="{ 'cal-today-list--scroll': todayEvents.length > 6 }"
+          class="cal-today-list flex flex-col gap-6px"
+          :class="{ 'cal-today-list--scroll': todayEvents.length > 2 }"
         >
           <div
             v-for="ev in todayEvents"
             :key="ev.id"
             :data-cal-event-id="ev.id"
-            class="cal-side-card group flex cursor-pointer items-stretch gap-10px rounded-10px border border-[var(--sct-border)] bg-[var(--sct-container)] p-10px transition"
+            class="cal-side-card group flex cursor-pointer items-stretch gap-8px rounded-10px border border-[var(--sct-border)] bg-[var(--sct-container)] p-8px transition"
             @click="openDetail(ev.id, ev)"
             @mouseenter="scheduleShowHoverPopover(ev, $event.currentTarget as HTMLElement)"
             @mouseleave="scheduleHideHoverPopover"
@@ -889,12 +965,12 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
             />
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-6px">
-                <div class="truncate text-13px font-bold text-[var(--sct-ink)] group-hover:text-[#A81C24]">
+                <div class="truncate text-12.5px font-bold text-[var(--sct-ink)] group-hover:text-[#A81C24]">
                   {{ ev.title }}
                 </div>
                 <span
                   v-if="ev.kind"
-                  class="flex-shrink-0 rounded-full px-7px py-1px text-10px font-semibold"
+                  class="flex-shrink-0 rounded-full px-6px py-1px text-10px font-semibold"
                   :style="{
                     background: EVENT_CATEGORY_COLORS[ev.category]?.soft,
                     color: EVENT_CATEGORY_COLORS[ev.category]?.color
@@ -903,7 +979,7 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
                   {{ ev.kind }}
                 </span>
               </div>
-              <div class="mt-5px flex items-center gap-10px text-11px text-[var(--sct-muted)]">
+              <div class="mt-3px flex items-center gap-8px text-11px text-[var(--sct-muted)]">
                 <span class="inline-flex items-center gap-3px font-mono">
                   <SvgIcon icon="lucide:clock" class="text-11px" />
                   {{
@@ -921,6 +997,15 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
           </div>
         </div>
       </NCard>
+
+      <!-- 2. 本月必办（支持直接拖入左侧日历弹出编辑排期） -->
+      <MonthlyChecklistCard
+        :view-year="viewedYear"
+        :view-month="viewedMonth"
+        :draggable-mode="true"
+        @quick-schedule="openCreateFromMonthlyTemplate"
+        @manage="monthlyTplModalShow = true"
+      />
 
       <!-- 2. 本周概览 -->
       <NCard :bordered="false" size="small" class="rounded-16px">
@@ -1021,6 +1106,16 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
                 </div>
               </div>
             </div>
+          </div>
+
+          <div class="border-t border-[var(--sct-border)] pt-12px">
+            <MonthlyChecklistCard
+              :view-year="viewedYear"
+              :view-month="viewedMonth"
+              :draggable-mode="false"
+              @quick-schedule="openCreateFromMonthlyTemplate"
+              @manage="monthlyTplModalShow = true"
+            />
           </div>
 
           <div class="border-t border-[var(--sct-border)] pt-12px">
@@ -1311,6 +1406,7 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
       @edit="openEditEvent($event)"
       @delete="handleDrawerDelete($event)"
     />
+    <MonthlyTemplateModal v-model:show="monthlyTplModalShow" />
   </div>
 </template>
 
@@ -1431,12 +1527,12 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
 }
 
 .cal-today-list--scroll {
-  max-height: 444px;
+  max-height: 174px;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  padding: 3px 10px 6px 3px;
-  margin: -3px -6px -4px -3px;
+  padding: 2px 8px 4px 2px;
+  margin: -2px -6px -2px -2px;
 }
 
 .cal-today-list--scroll::-webkit-scrollbar {

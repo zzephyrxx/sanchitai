@@ -3,8 +3,10 @@ import type { Ref } from 'vue';
 import { useDateFormat, useEventListener, useNow, usePreferredColorScheme } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { getPaletteColorByNumber } from '@sa/color';
+import { jsonClone } from '@sa/utils';
 import { localStg } from '@/utils/storage';
 import { SetupStoreId } from '@/enum';
+import { themeSettings } from '@/theme/settings';
 import { useAuthStore } from '../auth';
 import {
   addThemeVarsToGlobal,
@@ -45,11 +47,20 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
   const colourWeaknessMode = computed(() => settings.value.colourWeakness);
 
   const PRESET_PRIMARY_DEFAULTS: Record<UnionKey.ThemePreset, { light: string; dark: string }> = {
-    default: { light: '#2B2926', dark: '#4F6EF7' },
-    'crm-frosted-glass': { light: '#1E6B4B', dark: '#34B37E' }
+    default: { light: '#BC0000', dark: '#E03A3A' },
+    'crm-frosted-glass': { light: '#BC0000', dark: '#E03A3A' }
   };
 
-  const BUILTIN_PRIMARY_SET = new Set(['#2B2926', '#4F6EF7', '#1E5C42', '#2D8660', '#1E6B4B', '#34B37E']);
+  const BUILTIN_PRIMARY_SET = new Set([
+    '#2B2926',
+    '#4F6EF7',
+    '#1E5C42',
+    '#2D8660',
+    '#1E6B4B',
+    '#34B37E',
+    '#BC0000',
+    '#E03A3A'
+  ]);
 
   function getPresetDefaultPrimary(preset: UnionKey.ThemePreset, isDark: boolean): string {
     const key: UnionKey.ThemePreset = preset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
@@ -144,11 +155,21 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
     return watermark.text;
   });
 
-  /** Reset store */
+  /** Reset store：真正恢复出厂默认主题配置并清除已缓存的自定义主色/覆写 */
   function resetStore() {
-    const themeStore = useThemeStore();
-
-    themeStore.$reset();
+    const fresh = jsonClone(themeSettings);
+    naiveThemeOverrides.value = undefined;
+    Object.assign(settings.value, fresh);
+    localStg.remove('themeSettings');
+    localStg.remove('themeColor');
+    toggleCssDarkMode(darkMode.value);
+    toggleAuxiliaryColorModes(settings.value.grayscale, settings.value.colourWeakness);
+    applyPresetAttr();
+    applyDensityAttr();
+    applyFontVars();
+    setupThemeVarsToGlobal();
+    localStg.set('themeColor', themeColors.value.primary);
+    cacheThemeSettings();
   }
 
   /**
@@ -305,43 +326,57 @@ export const useThemeStore = defineStore(SetupStoreId.Theme, () => {
   function setThemePreset(preset: UnionKey.ThemePreset, event?: MouseEvent) {
     applyViewTransition(() => {
       const normalized: UnionKey.ThemePreset = preset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
+      naiveThemeOverrides.value = undefined;
       settings.value.themePreset = normalized;
       settings.value.themeRadius = normalized === 'crm-frosted-glass' ? 0 : 6;
       settings.value.themeColor = getPresetDefaultPrimary(normalized, darkMode.value);
       if (normalized === 'crm-frosted-glass') {
-        settings.value.otherColor.warning = '#B7791F';
-        settings.value.otherColor.success = '#1E6B4B';
+        Object.assign(settings.value.otherColor, {
+          info: '#16150F',
+          success: '#1E6B4B',
+          warning: '#B7791F',
+          error: '#A81C24'
+        });
       } else {
-        settings.value.otherColor.warning = '#faad14';
-        settings.value.otherColor.success = '#52c41a';
+        Object.assign(settings.value.otherColor, {
+          info: '#2080f0',
+          success: '#52c41a',
+          warning: '#faad14',
+          error: '#d43030'
+        });
       }
       applyPresetAttr();
       setupThemeVarsToGlobal();
+      localStg.set('themeColor', settings.value.themeColor);
       cacheThemeSettings();
     }, event);
   }
 
-  /** 恢复当前皮肤与深浅模式下的默认配色 */
+  /** 恢复当前皮肤与深浅模式下的默认配色（同时清除自定义主色、推荐色与预设覆写） */
   function resetPresetColors() {
     const normalized: UnionKey.ThemePreset =
       settings.value.themePreset === 'crm-frosted-glass' ? 'crm-frosted-glass' : 'default';
+    naiveThemeOverrides.value = undefined;
+    settings.value.recommendColor = false;
+    settings.value.isInfoFollowPrimary = false;
     settings.value.themeColor = getPresetDefaultPrimary(normalized, darkMode.value);
     if (normalized === 'crm-frosted-glass') {
-      settings.value.otherColor = {
+      Object.assign(settings.value.otherColor, {
         info: '#16150F',
         success: '#1E6B4B',
         warning: '#B7791F',
         error: '#A81C24'
-      };
+      });
     } else {
-      settings.value.otherColor = {
+      Object.assign(settings.value.otherColor, {
         info: '#2080f0',
         success: '#52c41a',
         warning: '#faad14',
         error: '#d43030'
-      };
+      });
     }
     setupThemeVarsToGlobal();
+    localStg.set('themeColor', settings.value.themeColor);
     cacheThemeSettings();
   }
 

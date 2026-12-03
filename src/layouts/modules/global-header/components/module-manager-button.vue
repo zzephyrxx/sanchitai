@@ -139,7 +139,7 @@ function jumpToModule(routeName?: string) {
           class="flex flex-wrap items-center justify-between gap-6px rounded-8px border border-[var(--sct-border)] bg-[var(--sct-soft)] px-12px py-8px text-12px text-[var(--sct-muted)]"
         >
           <span>关闭模块仅隐藏左侧菜单栏入口，历史台账数据永久安全保留。</span>
-          <span class="font-medium text-[var(--sct-ink)]">常驻核心：统计总览 · 人员花名册 · 设置</span>
+          <span class="font-medium text-[var(--sct-ink)]">常驻核心：统计总览 · 人员 · 设置</span>
         </div>
 
         <div class="max-h-62vh flex flex-col gap-14px overflow-y-auto pr-2px">

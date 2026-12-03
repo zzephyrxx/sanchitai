@@ -2,6 +2,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
 import { FEE_STANDARD, MEMBER_TYPE_COLORS } from '@/constants/sanchitai';
+import { promptSaveToArchive } from '@/utils/archive-bus';
 import { saveFileWithPicker } from '@/utils/save-file';
 import { useThemeStore } from '@/store/modules/theme';
 import { useWorkDataStore } from '@/store/modules/work-data';
@@ -563,7 +564,7 @@ const monthSummary = computed(() => {
 });
 
 // ---------------- 导出（A16） ----------------
-async function exportMatrix() {
+function buildMatrixCsvBlob(): Blob {
   const header = ['序号', '姓名', '党费类别', '月应缴标准(元)', ...months.value, '实缴合计(元)'];
   const lines: string[] = [header.join(',')];
   feeMembers.value.forEach((m, i) => {
@@ -590,14 +591,28 @@ async function exportMatrix() {
       ].join(',')
     );
   });
-  const csv = `\uFEFF${lines.join('\n')}`;
-  const res = await saveFileWithPicker(new Blob([csv], { type: 'text/csv;charset=utf-8' }), {
+  return new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' });
+}
+
+async function exportMatrix() {
+  const res = await saveFileWithPicker(buildMatrixCsvBlob(), {
     suggestedName: `党费收缴台账_${currentMonth}.csv`,
     types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
   });
   if (res.status === 'saved') {
     window.$message?.success('已导出（Excel/Word 可直接打开）');
   }
+}
+
+async function archiveMatrix() {
+  await promptSaveToArchive({
+    blobOrFactory: () => buildMatrixCsvBlob(),
+    suggestedName: `党费收缴台账_${currentMonth}.csv`,
+    date: `${currentMonth}-01`,
+    sourceModule: 'fees',
+    sourceLabel: `党费收缴台账（${currentMonth}）`,
+    defaultTags: ['党费台账']
+  });
 }
 
 // ---------------- 视图 ----------------
@@ -650,6 +665,10 @@ const owedMemberNames = computed(() => {
           <NButton size="small" secondary @click="exportMatrix">
             <template #icon><SvgIcon icon="lucide:download" /></template>
             {{ bi('导出逐月矩阵', 'Export Matrix CSV') }}
+          </NButton>
+          <NButton size="small" secondary type="info" @click="archiveMatrix">
+            <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+            {{ bi('存入档案柜', 'Archive') }}
           </NButton>
           <NButton size="small" type="success" secondary @click="openBatchPaidModal()">
             <template #icon><SvgIcon icon="lucide:check-check" /></template>

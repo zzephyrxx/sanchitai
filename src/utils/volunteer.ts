@@ -247,9 +247,10 @@ export async function exportVolunteerExcel(opts: {
   activities: readonly Sct.VolunteerActivity[];
   privacyMode: Sct.ExportPrivacyMode;
   includeConversion?: boolean;
+  target?: 'external' | 'archive';
 }): Promise<'saved' | 'cancelled'> {
   const XLSX = await import('xlsx');
-  const { branchName, rangeLabel, summaries, activities, privacyMode, includeConversion } = opts;
+  const { branchName, rangeLabel, summaries, activities, privacyMode, includeConversion, target = 'external' } = opts;
 
   const summaryRows = summaries.map((s, idx) => {
     const row: Record<string, unknown> = {
@@ -310,17 +311,30 @@ export async function exportVolunteerExcel(opts: {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   });
 
+  const suggestedName = `${branchName}_志愿时长公示表_${rangeLabel}${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
+  const types = [
+    {
+      description: 'Excel 工作簿',
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      extensions: ['.xlsx']
+    }
+  ];
+
+  if (target === 'archive') {
+    const { promptSaveToArchive } = await import('@/utils/archive-bus');
+    const res = await promptSaveToArchive({
+      blobOrFactory: blob,
+      suggestedName,
+      types,
+      sourceModule: 'volunteer',
+      sourceLabel: `志愿时长公示表（${rangeLabel}）`,
+      defaultTags: ['志愿时长']
+    });
+    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+  }
+
   const { saveFileWithPicker } = await import('@/utils/save-file');
-  const res = await saveFileWithPicker(blob, {
-    suggestedName: `${branchName}_志愿时长公示表_${rangeLabel}${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`,
-    types: [
-      {
-        description: 'Excel 工作簿',
-        mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        extensions: ['.xlsx']
-      }
-    ]
-  });
+  const res = await saveFileWithPicker(blob, { suggestedName, types });
   return res.status === 'saved' ? 'saved' : 'cancelled';
 }
 

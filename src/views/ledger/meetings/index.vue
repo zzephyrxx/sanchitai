@@ -2,6 +2,7 @@
 import { computed, h, reactive, ref } from 'vue';
 import { NButton, NDatePicker, NTag } from 'naive-ui';
 import dayjs from 'dayjs';
+import { promptSaveToArchive } from '@/utils/archive-bus';
 import { saveFileWithPicker } from '@/utils/save-file';
 import { generateSemesterDrafts, draftToEvent } from '@/utils/schedule-gen';
 import type { GenDraftEvent, GenParams } from '@/utils/schedule-gen';
@@ -215,7 +216,7 @@ async function writeDrafts() {
   genShow.value = false;
 }
 
-async function exportSchedule() {
+function buildScheduleCsvBlob(): Blob {
   const header = ['序号', '日期', '周次', '事项', '类型', '地点', '主责人', '协助人', '备注'];
   const lines: string[] = [header.join(',')];
   meetingEvents.value.forEach((ev, i) => {
@@ -241,13 +242,27 @@ async function exportSchedule() {
         .join(',')
     );
   });
-  const res = await saveFileWithPicker(new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' }), {
+  return new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' });
+}
+
+async function exportSchedule() {
+  const res = await saveFileWithPicker(buildScheduleCsvBlob(), {
     suggestedName: `三会一课安排表_${activePeriod.value.label}.csv`,
     types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
   });
   if (res.status === 'saved') {
     window.$message?.success('学期安排表已导出（CSV，Excel/Word 可打开）');
   }
+}
+
+async function archiveSchedule() {
+  await promptSaveToArchive({
+    blobOrFactory: () => buildScheduleCsvBlob(),
+    suggestedName: `三会一课安排表_${activePeriod.value.label}.csv`,
+    sourceModule: 'meetings',
+    sourceLabel: `三会一课安排表（${activePeriod.value.label}）`,
+    defaultTags: ['三会一课']
+  });
 }
 
 function dbPutEvent(row: Sct.CalEvent) {
@@ -493,6 +508,10 @@ function handleResetMeetingLayout() {
           <NButton size="small" secondary @click="exportSchedule">
             <template #icon><SvgIcon icon="lucide:download" /></template>
             {{ bi('导出安排表', 'Export Schedule') }}
+          </NButton>
+          <NButton size="small" secondary type="info" @click="archiveSchedule">
+            <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+            {{ bi('存入档案柜', 'Archive') }}
           </NButton>
           <NButton type="primary" size="small" @click="openGen">
             <template #icon><SvgIcon icon="lucide:calendar-plus" /></template>

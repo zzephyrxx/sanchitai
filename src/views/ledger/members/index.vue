@@ -508,7 +508,10 @@ function openRosterExport(kind: 'roster' | 'transfer') {
   rosterExportShow.value = true;
 }
 
-async function handleConfirmRosterExport(privacyMode: Sct.ExportPrivacyMode) {
+async function handleConfirmRosterExport(
+  privacyMode: Sct.ExportPrivacyMode,
+  target: 'external' | 'archive' = 'external'
+) {
   rosterExporting.value = true;
   try {
     if (rosterExportKind.value === 'transfer') {
@@ -516,11 +519,14 @@ async function handleConfirmRosterExport(privacyMode: Sct.ExportPrivacyMode) {
       const res = await exportTransferRegistryExcel({
         branchName: workStore.branchName,
         records: allOut.map(t => ({ transfer: t, member: workStore.memberOf(t.member_id) })),
-        privacyMode
+        privacyMode,
+        target
       });
       if (res === 'saved') {
         rosterExportShow.value = false;
-        window.$message?.success('《组织关系转接登记表》已导出');
+        if (target === 'external') {
+          window.$message?.success('《组织关系转接登记表》已导出');
+        }
       }
       return;
     }
@@ -571,17 +577,31 @@ async function handleConfirmRosterExport(privacyMode: Sct.ExportPrivacyMode) {
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
     const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const suggestedName = `${workStore.branchName}_花名册${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
+    const types = [
+      {
+        description: 'Excel 工作簿',
+        mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        extensions: ['.xlsx']
+      }
+    ];
+    if (target === 'archive') {
+      const { promptSaveToArchive } = await import('@/utils/archive-bus');
+      const res = await promptSaveToArchive({
+        blobOrFactory: blob,
+        suggestedName,
+        types,
+        sourceModule: 'members',
+        sourceLabel: sheetName,
+        defaultTags: ['人员花名册']
+      });
+      if (res.status !== 'cancelled') {
+        rosterExportShow.value = false;
+      }
+      return;
+    }
     const { saveFileWithPicker } = await import('@/utils/save-file');
-    const res = await saveFileWithPicker(blob, {
-      suggestedName: `${workStore.branchName}_花名册${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`,
-      types: [
-        {
-          description: 'Excel 工作簿',
-          mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          extensions: ['.xlsx']
-        }
-      ]
-    });
+    const res = await saveFileWithPicker(blob, { suggestedName, types });
     if (res.status === 'saved') {
       rosterExportShow.value = false;
       window.$message?.success('人员花名册已导出');
@@ -2177,7 +2197,9 @@ async function handleRestoreMember(id: string, name: string) {
       v-model:show="rosterExportShow"
       :title="rosterExportKind === 'transfer' ? '导出《组织关系转接登记表》' : '导出人员花名册'"
       :loading="rosterExporting"
-      @confirm="handleConfirmRosterExport"
+      show-archive
+      @confirm="mode => handleConfirmRosterExport(mode, 'external')"
+      @archive="mode => handleConfirmRosterExport(mode, 'archive')"
     />
 
     <!-- 登记流动党员弹窗 -->

@@ -740,43 +740,62 @@ onBeforeUnmount(() => {
               </NTag>
             </div>
           </template>
-          <NSpace vertical size="small">
-            <div
-              v-if="isDesktopManaged && desktopBridge.dataDirInfo.value"
-              class="rounded-8px border border-[var(--sct-border)] bg-[var(--sct-soft)] px-10px py-8px"
-            >
-              <div class="break-all font-mono text-11px font-semibold text-[var(--sct-ink)]">
+          <div v-if="isDesktopManaged && desktopBridge.dataDirInfo.value" class="flex flex-col gap-12px">
+            <div class="rounded-8px border border-[var(--sct-border)] bg-[var(--sct-soft)] px-12px py-10px">
+              <div class="mb-4px text-11px font-medium text-[var(--sct-muted)]">
+                {{ bi('当前本地存储目录', 'Current Local Directory') }}
+              </div>
+              <div class="break-all font-mono text-12px font-semibold leading-relaxed text-[var(--sct-ink)]">
                 {{ desktopBridge.dataDirInfo.value.currentDir }}
               </div>
-              <div class="mt-8px flex flex-wrap gap-5px">
-                <NButton size="tiny" type="primary" :loading="dirBusy" @click="handlePickDataDir">
-                  <template #icon><SvgIcon icon="lucide:folder-input" /></template>
-                  {{ bi('更改路径', 'Change') }}
-                </NButton>
-                <NButton size="tiny" secondary @click="handleOpenDataDir">
-                  <template #icon><SvgIcon icon="lucide:folder-open" /></template>
-                  {{ bi('打开', 'Open') }}
-                </NButton>
-                <NPopconfirm
-                  v-if="desktopBridge.dataDirInfo.value.isCustom"
-                  @positive-click="applyDataDirChange('reset_default')"
-                >
-                  <template #trigger>
-                    <NButton size="tiny" quaternary>{{ bi('恢复默认', 'Reset') }}</NButton>
-                  </template>
-                  确认将数据迁移回系统默认目录？
-                </NPopconfirm>
-              </div>
-              <div class="mt-6px flex flex-wrap gap-8px text-10.5px text-gray-500">
-                <span>自动 {{ desktopBridge.dataDirInfo.value.autoSnapshotCount }}</span>
-                <span>手动 {{ desktopBridge.dataDirInfo.value.manualSnapshotCount }}</span>
-                <span>保护 {{ desktopBridge.dataDirInfo.value.protectedSnapshotCount }}</span>
-              </div>
             </div>
-            <NAlert v-else type="info" :show-icon="false">
-              {{ bi('网页模式下暂不支持更改本地目录，请使用桌面端。', 'Desktop app required.') }}
-            </NAlert>
-          </NSpace>
+
+            <div class="flex flex-wrap items-center gap-8px">
+              <NButton size="small" type="primary" :loading="dirBusy" @click="handlePickDataDir">
+                <template #icon><SvgIcon icon="lucide:folder-input" /></template>
+                {{ bi('更改路径', 'Change Path') }}
+              </NButton>
+              <NButton size="small" secondary @click="handleOpenDataDir">
+                <template #icon><SvgIcon icon="lucide:folder-open" /></template>
+                {{ bi('打开目录', 'Open Folder') }}
+              </NButton>
+              <NPopconfirm
+                v-if="desktopBridge.dataDirInfo.value.isCustom"
+                @positive-click="applyDataDirChange('reset_default')"
+              >
+                <template #trigger>
+                  <NButton size="small" quaternary>{{ bi('恢复默认', 'Reset Default') }}</NButton>
+                </template>
+                确认将数据迁移回系统默认目录？
+              </NPopconfirm>
+            </div>
+
+            <div
+              class="flex flex-wrap items-center gap-12px border-t border-dashed border-[var(--sct-border)] pt-10px text-12px text-[var(--sct-muted)]"
+            >
+              <span>
+                自动快照
+                <strong class="font-mono text-[var(--sct-ink)]">
+                  {{ desktopBridge.dataDirInfo.value.autoSnapshotCount }}
+                </strong>
+              </span>
+              <span>
+                手动快照
+                <strong class="font-mono text-[var(--sct-ink)]">
+                  {{ desktopBridge.dataDirInfo.value.manualSnapshotCount }}
+                </strong>
+              </span>
+              <span>
+                保护快照
+                <strong class="font-mono text-[var(--sct-ink)]">
+                  {{ desktopBridge.dataDirInfo.value.protectedSnapshotCount }}
+                </strong>
+              </span>
+            </div>
+          </div>
+          <NAlert v-else type="info" :show-icon="false">
+            {{ bi('网页模式下暂不支持更改本地目录，请使用桌面端。', 'Desktop app required.') }}
+          </NAlert>
         </NCard>
       </div>
     </div>

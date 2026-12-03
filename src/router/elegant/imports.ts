@@ -19,6 +19,7 @@ export const views: Record<LastLevelRouteKey, RouteComponent | (() => Promise<Ro
   404: () => import("@/views/_builtin/404/index.vue"),
   500: () => import("@/views/_builtin/500/index.vue"),
   "iframe-page": () => import("@/views/_builtin/iframe-page/[url].vue"),
+  archive: () => import("@/views/archive/index.vue"),
   calendar: () => import("@/views/calendar/index.vue"),
   dashboard: () => import("@/views/dashboard/index.vue"),
   ledger_development: () => import("@/views/ledger/development/index.vue"),

@@ -267,6 +267,7 @@ const local: App.I18n.Schema = {
     500: '服务器错误',
     'iframe-page': '外链页面',
     calendar: '台历',
+    archive: '档案柜',
     dashboard: '统计总览',
     settings: '设置',
     ledger: '党务台账',

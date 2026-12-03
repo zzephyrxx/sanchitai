@@ -271,6 +271,7 @@ const local: App.I18n.Schema = {
     500: 'Server Error',
     'iframe-page': 'Iframe',
     calendar: 'Calendar',
+    archive: 'Archive Cabinet',
     dashboard: 'Dashboard',
     settings: 'Settings',
     ledger: 'Party Ledger',

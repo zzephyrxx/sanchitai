@@ -20,6 +20,7 @@ declare module "@elegant-router/types" {
     "403": "/403";
     "404": "/404";
     "500": "/500";
+    "archive": "/archive";
     "calendar": "/calendar";
     "dashboard": "/dashboard";
     "iframe-page": "/iframe-page/:url";
@@ -72,6 +73,7 @@ declare module "@elegant-router/types" {
     | "403"
     | "404"
     | "500"
+    | "archive"
     | "calendar"
     | "dashboard"
     | "iframe-page"
@@ -99,6 +101,7 @@ declare module "@elegant-router/types" {
     | "404"
     | "500"
     | "iframe-page"
+    | "archive"
     | "calendar"
     | "dashboard"
     | "ledger_development"

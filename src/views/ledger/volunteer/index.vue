@@ -209,7 +209,7 @@ async function toggleActivityVerify(act: Sct.VolunteerActivity) {
   window.$message?.success(`活动状态已切为「${nextStatus}」`);
 }
 
-async function handleExportExcel(privacyMode: Sct.ExportPrivacyMode) {
+async function handleExportExcel(privacyMode: Sct.ExportPrivacyMode, target: 'external' | 'archive' = 'external') {
   exporting.value = true;
   try {
     const res = await exportVolunteerExcel({
@@ -218,11 +218,14 @@ async function handleExportExcel(privacyMode: Sct.ExportPrivacyMode) {
       summaries: memberSummaries.value,
       activities: filteredActivities.value,
       privacyMode,
-      includeConversion: conversionEnabled.value
+      includeConversion: conversionEnabled.value,
+      target
     });
     if (res === 'saved') {
       exportModalShow.value = false;
-      window.$message?.success('《志愿时长公示表》双 Sheet Excel 已导出');
+      if (target === 'external') {
+        window.$message?.success('《志愿时长公示表》双 Sheet Excel 已导出');
+      }
     }
   } finally {
     exporting.value = false;
@@ -645,7 +648,9 @@ function activityTotalHours(act: Sct.VolunteerActivity): number {
       title="导出《志愿时长公示表》Excel（双 Sheet）"
       summary="将导出「按人汇总公示表」与「按活动明细表」。对外公示请保持默认「脱敏公示版」，上报核验时可切换「全量报送版」。"
       :loading="exporting"
-      @confirm="handleExportExcel"
+      show-archive
+      @confirm="mode => handleExportExcel(mode, 'external')"
+      @archive="mode => handleExportExcel(mode, 'archive')"
     />
   </div>
 </template>

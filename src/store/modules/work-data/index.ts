@@ -8,8 +8,10 @@ import { defineStore } from 'pinia';
 import dayjs from 'dayjs';
 import type { EventInput } from '@fullcalendar/core';
 import { nanoid } from '@sa/utils';
+import { COMMITTEE_ROLE_PRESETS, DEFAULT_SECRETARY_DUTY, getDefaultDutyForRole } from '@/constants/committee-roles';
 import { computeNextDevNode, findMatchedMaterial, nodesOfStage } from '@/constants/dev-nodes';
 import type { DevNodeDef } from '@/constants/dev-nodes';
+import { cloneDefaultMonthlyTemplates, normalizeMonthlyTaskTemplates } from '@/constants/monthly-tasks';
 import { DEFAULT_POINT_RULES, buildUni6040Scheme } from '@/constants/party-points';
 import { EVENT_CATEGORY_COLORS, FEE_STANDARD } from '@/constants/sanchitai';
 import {
@@ -23,6 +25,7 @@ import {
   normalizeWorkspaceConfig,
   persistWorkspaceConfigSync
 } from '@/constants/workspace-presets';
+import { DEFAULT_ARCHIVE_TEMPLATE_CONFIG, normalizeArchiveTemplateConfig } from '@/utils/archive-templates';
 import { formatMemberCode, generateNextMemberCode, getBranchAbbreviation } from '@/utils/member-code';
 import type { DuplicateStrategy, ImportPreviewRow } from '@/utils/member-import';
 import { computeDefaultFullDate, normalizeMemberRecord } from '@/utils/member-status';
@@ -96,8 +99,24 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     () => db.meta.get('youth-committee-slots'),
     undefined
   );
+  const committeeSlotsRow = useDexieLive<{ key: string; value: unknown } | undefined>(
+    () => db.meta.get('committee-slots'),
+    undefined
+  );
   const branchNameRow = useDexieLive<{ key: string; value: unknown } | undefined>(
     () => db.meta.get('branch-name'),
+    undefined
+  );
+  const monthlyTaskTemplatesRow = useDexieLive<{ key: string; value: unknown } | undefined>(
+    () => db.meta.get('monthly-task-templates'),
+    undefined
+  );
+  const archiveTemplateConfigRow = useDexieLive<{ key: string; value: unknown } | undefined>(
+    () => db.meta.get('archive-template-config'),
+    undefined
+  );
+  const archiveLinksRow = useDexieLive<{ key: string; value: unknown } | undefined>(
+    () => db.meta.get('archive-links'),
     undefined
   );
 
@@ -127,11 +146,16 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
   const activePointScheme = computed<Sct.PointScheme>(() => buildUni6040Scheme(pointRules.value));
 
   const partyGroupNames = computed<string[]>(() => {
-    const saved = Array.isArray(partyGroupsRow.value?.value)
-      ? (partyGroupsRow.value.value as string[]).map(s => String(s).trim()).filter(Boolean)
+    const hasExplicitRecord = partyGroupsRow.value !== undefined && Array.isArray(partyGroupsRow.value.value);
+    const saved = hasExplicitRecord
+      ? (partyGroupsRow.value!.value as string[]).map(s => String(s).trim()).filter(Boolean)
       : [];
     const fromMembers = members.value.map(m => (m.group ?? '').trim()).filter(Boolean);
     const merged = Array.from(new Set([...saved, ...fromMembers]));
+    // 一旦用户显式保存过党小组列表（含全部删空 []），严格尊重用户配置，不再凭空回退生成默认党小组
+    if (hasExplicitRecord) {
+      return merged;
+    }
     return merged.length > 0 ? merged : ['第一党小组', '第二党小组'];
   });
 
@@ -143,10 +167,100 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     return [];
   });
 
+  function buildLegacyCommitteeSlots(): Sct.CommitteeRoleSlot[] {
+    const active = members.value.filter(isMemberActive);
+    const findHolderId = (roleTitle: string) => active.find(m => m.role === roleTitle)?.id ?? null;
+
+    const slots: Sct.CommitteeRoleSlot[] = [
+      {
+        id: 'slot-secretary',
+        level: 'secretary',
+        title: '书记',
+        duty: DEFAULT_SECRETARY_DUTY,
+        member_id: findHolderId('书记')
+      },
+      ...COMMITTEE_ROLE_PRESETS.slice(0, 4).map((preset, idx) => ({
+        id: `slot-builtin-${idx}`,
+        level: preset.level,
+        title: preset.title,
+        duty: preset.duty,
+        member_id: findHolderId(preset.title)
+      })),
+      ...youthCommitteeSlots.value.map(y => ({
+        id: y.id,
+        level: 'committee' as const,
+        title: y.title,
+        duty: y.duty || getDefaultDutyForRole(y.title),
+        member_id: y.member_id ?? null
+      }))
+    ];
+    return slots;
+  }
+
+  const committeeSlots = computed<Sct.CommitteeRoleSlot[]>(() => {
+    const val = committeeSlotsRow.value?.value;
+    if (Array.isArray(val) && val.length > 0) {
+      const normalized = (val as Sct.CommitteeRoleSlot[]).map(s => ({
+        id: s.id,
+        level: (s.level === 'secretary' || s.level === 'deputy' ? s.level : 'committee') as Sct.CommitteeRoleLevel,
+        title: (s.title || '').trim() || '委员',
+        duty: (s.duty ?? '').trim(),
+        member_id: s.member_id ?? null
+      }));
+      if (!normalized.some(s => s.level === 'secretary')) {
+        normalized.unshift({
+          id: 'slot-secretary',
+          level: 'secretary',
+          title: '书记',
+          duty: DEFAULT_SECRETARY_DUTY,
+          member_id: members.value.find(m => isMemberActive(m) && m.role === '书记')?.id ?? null
+        });
+      }
+      return normalized;
+    }
+    return buildLegacyCommitteeSlots();
+  });
+
   const branchName = computed(() => {
     const val = branchNameRow.value?.value;
     return typeof val === 'string' && val.trim() ? val.trim() : DEFAULT_BRANCH_NAME;
   });
+
+  const monthlyTaskTemplates = computed<Sct.MonthlyTaskTemplate[]>(() =>
+    normalizeMonthlyTaskTemplates(monthlyTaskTemplatesRow.value?.value)
+  );
+
+  const archiveTemplateConfig = computed<Sct.ArchiveTemplateConfig>(() =>
+    normalizeArchiveTemplateConfig(archiveTemplateConfigRow.value?.value)
+  );
+
+  const archiveLinks = computed<Sct.ArchiveFileLink[]>(() => {
+    const val = archiveLinksRow.value?.value;
+    if (!Array.isArray(val)) return [];
+    return val.filter((it): it is Sct.ArchiveFileLink =>
+      Boolean(it && typeof it === 'object' && typeof it.relPath === 'string')
+    );
+  });
+
+  const archiveLinkByPathMap = computed(() => {
+    const map = new Map<string, Sct.ArchiveFileLink>();
+    archiveLinks.value.forEach(item => {
+      map.set(item.relPath, item);
+    });
+    return map;
+  });
+
+  function archiveLinkByPath(relPath: string): Sct.ArchiveFileLink | undefined {
+    return archiveLinkByPathMap.value.get(relPath);
+  }
+
+  function archiveLinksForSource(sourceModule: Sct.ArchiveSourceModule, sourceId?: string): Sct.ArchiveFileLink[] {
+    return archiveLinks.value.filter(item => {
+      if (item.sourceModule !== sourceModule) return false;
+      if (sourceId && item.sourceId !== sourceId) return false;
+      return true;
+    });
+  }
 
   // ---------------- 生命周期派生名单 ----------------
   const activeMembers = computed(() => members.value.filter(m => isMemberActive(m)));
@@ -1177,6 +1291,16 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
         });
       }
     }
+    const committeeRow = await db.meta.get('committee-slots');
+    if (Array.isArray(committeeRow?.value)) {
+      const slots = committeeRow.value as Sct.CommitteeRoleSlot[];
+      if (slots.some(s => s.member_id === memberId)) {
+        await db.meta.put({
+          key: 'committee-slots',
+          value: slots.map(s => (s.member_id === memberId ? { ...s, member_id: null } : s))
+        });
+      }
+    }
   }
 
   /** 在成员生命周期流转时，自动关闭或取消同成员冲突的「办理中」旧转接记录，防止幽灵记录 */
@@ -1667,6 +1791,139 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     );
   }
 
+  /** 批量提交党小组拖拽编辑模式草稿（原子事务，支持取消编辑与撤回一步后再一次性保存） */
+  async function commitPartyGroupAssignments(updates: Array<{ memberId: string; group: string }>) {
+    if (!updates.length) return;
+    await guardWrite(
+      db.transaction('rw', [db.members], async () => {
+        for (const item of updates) {
+          await db.members.update(item.memberId, { group: item.group.trim() });
+        }
+      }),
+      '保存党小组人员分配'
+    );
+  }
+
+  // ---------------- 支委会动态岗位管理（书记常驻，副书记与委员自由增删 + 职责可编辑） ----------------
+  async function addCommitteeSlot(opts: {
+    level: 'deputy' | 'committee';
+    title: string;
+    duty: string;
+    memberId?: string | null;
+  }) {
+    const cleanTitle = opts.title.trim() || (opts.level === 'deputy' ? '副书记' : '委员');
+    const cleanDuty = opts.duty.trim() || getDefaultDutyForRole(cleanTitle);
+    const assignId = opts.memberId ?? null;
+    if (assignId) {
+      const m = memberOf(assignId);
+      if (m && m.type !== '正式党员') {
+        window.$message?.warning('仅正式党员具有被选举权，预备党员等不能担任支委职务');
+        return null;
+      }
+    }
+    const newSlot: Sct.CommitteeRoleSlot = {
+      id: `slot-${nanoid(6)}`,
+      level: opts.level,
+      title: cleanTitle,
+      duty: cleanDuty,
+      member_id: assignId
+    };
+    await guardWrite(
+      db.transaction('rw', [db.members, db.meta], async () => {
+        const current = [...committeeSlots.value];
+        const cleaned = assignId
+          ? current.map(s => (s.member_id === assignId ? { ...s, member_id: null } : s))
+          : current;
+        const nextSlots = [...cleaned, newSlot];
+        await db.meta.put({ key: 'committee-slots', value: plain(nextSlots) });
+        if (assignId) {
+          await db.members.update(assignId, { role: cleanTitle });
+        }
+      }),
+      '添加委员岗位'
+    );
+    return newSlot.id;
+  }
+
+  async function saveCommitteeSlot(slotId: string, patch: { title?: string; duty?: string; memberId?: string | null }) {
+    const current = [...committeeSlots.value];
+    const target = current.find(s => s.id === slotId);
+    if (!target) return;
+
+    const nextTitle =
+      target.level === 'secretary'
+        ? patch.title?.trim() || target.title || '书记'
+        : patch.title !== undefined
+          ? patch.title.trim() || target.title
+          : target.title;
+    const nextDuty = patch.duty !== undefined ? patch.duty.trim() : target.duty;
+    const nextMemberId = patch.memberId !== undefined ? patch.memberId : target.member_id;
+
+    if (nextMemberId) {
+      const m = memberOf(nextMemberId);
+      if (m && m.type !== '正式党员') {
+        window.$message?.warning('仅正式党员具有被选举权，预备党员等不能担任支委职务');
+        return;
+      }
+    }
+
+    await guardWrite(
+      db.transaction('rw', [db.members, db.meta], async () => {
+        // 清理原占位人员职务（如果更换或清空了任职人员）
+        if (target.member_id && target.member_id !== nextMemberId) {
+          await db.members.update(target.member_id, { role: '' });
+        }
+        // 若新任职成员此前在其他岗位，将其从旧岗位清出；同步更新目标岗位
+        const nextSlots = current.map(s => {
+          if (s.id === slotId) {
+            return { ...s, title: nextTitle, duty: nextDuty, member_id: nextMemberId };
+          }
+          if (nextMemberId && s.member_id === nextMemberId) {
+            return { ...s, member_id: null };
+          }
+          return s;
+        });
+        await db.meta.put({ key: 'committee-slots', value: plain(nextSlots) });
+
+        // 清理全库历史上同名岗位的残留旧记录（避免转出恢复后出现双书记/双支委）
+        if (nextMemberId) {
+          const allSameRole = await db.members.filter(m => m.role === nextTitle && m.id !== nextMemberId).toArray();
+          for (const prev of allSameRole) {
+            if (!nextSlots.some(s => s.id !== slotId && s.member_id === prev.id)) {
+              await db.members.update(prev.id, { role: '' });
+            }
+          }
+          await db.members.update(nextMemberId, { role: nextTitle });
+        }
+      }),
+      '更新支委岗位信息'
+    );
+  }
+
+  async function clearCommitteeSlotMember(slotId: string) {
+    await saveCommitteeSlot(slotId, { memberId: null });
+  }
+
+  async function removeCommitteeSlot(slotId: string) {
+    const current = [...committeeSlots.value];
+    const target = current.find(s => s.id === slotId);
+    if (!target) return;
+    if (target.level === 'secretary') {
+      window.$message?.warning('党支部书记岗位为常驻岗位，不可删除（可清空或更换任职人）');
+      return;
+    }
+    const nextSlots = current.filter(s => s.id !== slotId);
+    await guardWrite(
+      db.transaction('rw', [db.members, db.meta], async () => {
+        await db.meta.put({ key: 'committee-slots', value: plain(nextSlots) });
+        if (target.member_id) {
+          await db.members.update(target.member_id, { role: '' });
+        }
+      }),
+      '删除委员岗位'
+    );
+  }
+
   // ---------------- 自定义青年委员槽位（支持 0..N 个，仅限正式党员） ----------------
   async function saveYouthSlots(slots: Sct.YouthCommitteeSlot[]) {
     await guardWrite(db.meta.put({ key: 'youth-committee-slots', value: plain(slots) }), '青年委员配置');
@@ -1749,6 +2006,137 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     );
   }
 
+  // ---------------- 台历「本月必办」模板 ----------------
+
+  async function saveMonthlyTaskTemplates(templates: Sct.MonthlyTaskTemplate[]) {
+    const normalized = normalizeMonthlyTaskTemplates(templates);
+    await guardWrite(db.meta.put({ key: 'monthly-task-templates', value: plain(normalized) }), '本月必办模板');
+  }
+
+  async function resetMonthlyTaskTemplates() {
+    const defaults = cloneDefaultMonthlyTemplates();
+    await guardWrite(db.meta.put({ key: 'monthly-task-templates', value: plain(defaults) }), '恢复本月必办默认模板');
+  }
+
+  // ---------------- 档案柜模板配置与业务关联索引 ----------------
+
+  async function saveArchiveTemplateConfig(config: Sct.ArchiveTemplateConfig) {
+    const normalized = normalizeArchiveTemplateConfig(config);
+    await guardWrite(db.meta.put({ key: 'archive-template-config', value: plain(normalized) }), '档案柜目录模板');
+  }
+
+  async function resetArchiveTemplateConfig() {
+    await guardWrite(
+      db.meta.put({ key: 'archive-template-config', value: plain(DEFAULT_ARCHIVE_TEMPLATE_CONFIG) }),
+      '恢复档案柜默认模板'
+    );
+  }
+
+  async function upsertArchiveLink(
+    entry: Omit<Sct.ArchiveFileLink, 'id' | 'archivedAt'> & { id?: string; archivedAt?: string }
+  ) {
+    const cleanPath = entry.relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!cleanPath) return;
+    const existing = archiveLinks.value;
+    const prev = existing.find(it => it.relPath === cleanPath);
+    const nextRecord: Sct.ArchiveFileLink = {
+      id: entry.id || prev?.id || `al-${nanoid(8)}`,
+      relPath: cleanPath,
+      sourceModule: entry.sourceModule,
+      sourceId: entry.sourceId ?? prev?.sourceId,
+      sourceLabel: entry.sourceLabel ?? prev?.sourceLabel,
+      eventDate: entry.eventDate ?? prev?.eventDate,
+      tags: entry.tags ? entry.tags.map(t => t.trim()).filter(Boolean) : prev?.tags,
+      note: entry.note !== undefined ? entry.note.trim() || undefined : prev?.note,
+      archivedAt: entry.archivedAt || prev?.archivedAt || new Date().toISOString()
+    };
+    const nextList = [...existing.filter(it => it.relPath !== cleanPath), nextRecord];
+    await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '档案关联索引');
+  }
+
+  async function toggleArchivePinnedFolder(relPath: string): Promise<boolean> {
+    const cleanPath = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!cleanPath) return false;
+    const cur = archiveTemplateConfig.value;
+    const existing = cur.pinnedFolders ?? [];
+    const exists = existing.includes(cleanPath);
+    const nextPinned = exists ? existing.filter(p => p !== cleanPath) : [...existing, cleanPath];
+    await saveArchiveTemplateConfig({
+      ...cur,
+      pinnedFolders: nextPinned
+    });
+    return !exists;
+  }
+
+  async function removeArchiveLinksByPaths(relPaths: string[]) {
+    if (!relPaths.length) return;
+    const cleanPrefixes = relPaths.map(p => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean);
+    const nextList = archiveLinks.value.filter(
+      item => !cleanPrefixes.some(prefix => item.relPath === prefix || item.relPath.startsWith(`${prefix}/`))
+    );
+    if (nextList.length !== archiveLinks.value.length) {
+      await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '清理档案关联索引');
+    }
+    const curPinned = archiveTemplateConfig.value.pinnedFolders ?? [];
+    const nextPinned = curPinned.filter(p => !cleanPrefixes.some(prefix => p === prefix || p.startsWith(`${prefix}/`)));
+    if (nextPinned.length !== curPinned.length) {
+      await saveArchiveTemplateConfig({
+        ...archiveTemplateConfig.value,
+        pinnedFolders: nextPinned
+      });
+    }
+  }
+
+  async function remapArchiveLinkPaths(moves: Array<{ from: string; to: string }>) {
+    if (!moves.length) return;
+    let changed = false;
+    const nextList = archiveLinks.value.map(item => {
+      for (const mv of moves) {
+        const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (!from || !to || from === to) continue;
+        if (item.relPath === from) {
+          changed = true;
+          return { ...item, relPath: to };
+        }
+        if (item.relPath.startsWith(`${from}/`)) {
+          changed = true;
+          return { ...item, relPath: `${to}${item.relPath.slice(from.length)}` };
+        }
+      }
+      return item;
+    });
+    if (changed) {
+      await guardWrite(db.meta.put({ key: 'archive-links', value: plain(nextList) }), '更新档案路径索引');
+    }
+    const curPinned = archiveTemplateConfig.value.pinnedFolders ?? [];
+    if (curPinned.length) {
+      let pinChanged = false;
+      const nextPinned = curPinned.map(p => {
+        for (const mv of moves) {
+          const from = mv.from.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+          const to = mv.to.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+          if (!from || !to || from === to) continue;
+          if (p === from) {
+            pinChanged = true;
+            return to;
+          }
+          if (p.startsWith(`${from}/`)) {
+            pinChanged = true;
+            return `${to}${p.slice(from.length)}`;
+          }
+        }
+        return p;
+      });
+      if (pinChanged) {
+        await saveArchiveTemplateConfig({
+          ...archiveTemplateConfig.value,
+          pinnedFolders: nextPinned
+        });
+      }
+    }
+  }
+
   return {
     members,
     activeMembers,
@@ -1774,9 +2162,23 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     activePointScheme,
     partyGroupNames,
     youthCommitteeSlots,
+    committeeSlots,
+    monthlyTaskTemplates,
+    archiveTemplateConfig,
+    archiveLinks,
     branchName,
     setBranchName,
     updateWorkspaceConfig,
+    saveMonthlyTaskTemplates,
+    resetMonthlyTaskTemplates,
+    saveArchiveTemplateConfig,
+    resetArchiveTemplateConfig,
+    toggleArchivePinnedFolder,
+    upsertArchiveLink,
+    removeArchiveLinksByPaths,
+    remapArchiveLinkPaths,
+    archiveLinkByPath,
+    archiveLinksForSource,
     memberMonthlyFee,
     attendanceOfEvent,
     initAttendance,
@@ -1823,6 +2225,11 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     addPartyGroup,
     renamePartyGroup,
     deletePartyGroup,
+    commitPartyGroupAssignments,
+    addCommitteeSlot,
+    saveCommitteeSlot,
+    clearCommitteeSlotMember,
+    removeCommitteeSlot,
     addYouthCommitteeSlot,
     updateYouthCommitteeSlot,
     assignYouthCommitteeMember,

@@ -91,6 +91,7 @@ pub struct LocalServerState {
     pub port: u16,
     pub default_data_dir: PathBuf,
     pub data_dir: Arc<RwLock<PathBuf>>,
+    pub archive_dir: Arc<RwLock<Option<PathBuf>>>,
     io_lock: Arc<Mutex<()>>,
 }
 
@@ -109,7 +110,7 @@ fn sanitize_snapshot_kind(kind: &str) -> &'static str {
     }
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
@@ -134,7 +135,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     if !src.exists() {
         return Ok(());
     }
@@ -204,13 +205,16 @@ pub fn inspect_data_dir(path: &Path) -> serde_json::Value {
 
 /// 跨平台系统原生目录选择弹窗（无需额外重型 crate）
 pub fn pick_folder_native() -> Result<Option<String>, String> {
+    pick_folder_native_with_prompt("选择三尺台数据存储目录")
+}
+
+pub fn pick_folder_native_with_prompt(prompt: &str) -> Result<Option<String>, String> {
+    let safe_prompt = prompt.replace('"', "'").replace('\'', "");
     #[cfg(target_os = "macos")]
     {
+        let script = format!(r#"POSIX path of (choose folder with prompt "{safe_prompt}")"#);
         let out = Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                r#"POSIX path of (choose folder with prompt "选择三尺台数据存储目录")"#,
-            ])
+            .args(["-e", &script])
             .output()
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
         if !out.status.success() {
@@ -229,22 +233,24 @@ pub fn pick_folder_native() -> Result<Option<String>, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
+        let script = format!(
+            r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = '选择三尺台数据存储目录'
+$dlg.Description = '{safe_prompt}'
 $dlg.ShowNewFolderButton = $true
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
   Write-Output $dlg.SelectedPath
-}
+}}
 $owner.Dispose()
-"#;
+"#
+        );
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", script])
+            .args(["-NoProfile", "-STA", "-Command", &script])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
@@ -258,8 +264,9 @@ $owner.Dispose()
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let title_arg = format!("--title={safe_prompt}");
         let out = Command::new("zenity")
-            .args(["--file-selection", "--directory", "--title=选择三尺台数据存储目录"])
+            .args(["--file-selection", "--directory", &title_arg])
             .output()
             .or_else(|_| Command::new("kdialog").args(["--getexistingdirectory"]).output())
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
@@ -273,6 +280,18 @@ $owner.Dispose()
             Ok(Some(chosen))
         }
     }
+}
+
+/// 剥离 Windows `fs::canonicalize()` 产生的 `\\?\` 逐字长路径前缀，避免 Explorer 与 Start-Process 无法识别
+pub(crate) fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(stripped);
+    }
+    path.to_path_buf()
 }
 
 /// 在系统文件管理器中打开目录或使用默认程序打开文件
@@ -295,9 +314,10 @@ pub fn open_path_in_os(path: &Path) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if path.is_dir() {
+        let clean = strip_windows_verbatim(path);
+        if clean.is_dir() {
             Command::new("explorer")
-                .arg(path)
+                .arg(&clean)
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
@@ -309,7 +329,7 @@ pub fn open_path_in_os(path: &Path) -> Result<(), String> {
                     "-Command",
                     "Start-Process -LiteralPath $env:SCT_OPEN_PATH",
                 ])
-                .env("SCT_OPEN_PATH", path)
+                .env("SCT_OPEN_PATH", &clean)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| e.to_string())?;
@@ -327,7 +347,7 @@ pub fn open_path_in_os(path: &Path) -> Result<(), String> {
 }
 
 /// 跨平台原子写文件（优先原子 rename；Windows 旧文件系统若失败则回退移除后重命名）
-fn atomic_write_file(dir: &Path, target: &Path, tmp_name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write_file(dir: &Path, target: &Path, tmp_name: &str, bytes: &[u8]) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let tmp = dir.join(tmp_name);
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
@@ -783,6 +803,7 @@ impl LocalServerState {
                 }
             }
             copy_dir_recursive(&old_dir.join("snapshots"), &target.join("snapshots"))?;
+            copy_dir_recursive(&old_dir.join("archives"), &target.join("archives"))?;
         }
 
         // 更新默认目录下的路径指针
@@ -815,6 +836,92 @@ impl LocalServerState {
             "isCustom": target != self.default_data_dir,
             "mode": mode
         }))
+    }
+
+    pub fn default_archive_dir(&self) -> PathBuf {
+        self.current_data_dir().join("archives")
+    }
+
+    pub fn current_archive_dir(&self) -> (PathBuf, bool) {
+        if let Ok(guard) = self.archive_dir.read() {
+            if let Some(ref custom) = *guard {
+                return (custom.clone(), true);
+            }
+        }
+        (self.default_archive_dir(), false)
+    }
+
+    fn archive_pointer_path(&self) -> PathBuf {
+        self.default_data_dir.join("archive-dir.json")
+    }
+
+    pub fn get_archive_info(&self) -> serde_json::Value {
+        let (root, is_custom) = self.current_archive_dir();
+        let default_root = self.default_archive_dir();
+        crate::archive_fs::get_archive_info(&root, &default_root, is_custom)
+    }
+
+    pub fn set_archive_root(
+        &self,
+        target: Option<PathBuf>,
+        mode: &str,
+        migrate: bool,
+    ) -> Result<serde_json::Value, String> {
+        let _guard = self.io_lock.lock().map_err(|_| "lock poisoned".to_string())?;
+        let (old_root, _) = self.current_archive_dir();
+        let default_root = self.default_archive_dir();
+
+        let (next_root, is_custom) = if mode == "reset_default" {
+            (default_root.clone(), false)
+        } else {
+            let p = target.ok_or_else(|| "目标目录不能为空".to_string())?;
+            let custom = p != default_root;
+            (p, custom)
+        };
+
+        fs::create_dir_all(&next_root).map_err(|e| format!("无法创建档案根目录: {e}"))?;
+        let probe = next_root.join(".sct-write-probe.tmp");
+        fs::write(&probe, b"ok").map_err(|e| format!("目标目录不可写: {e}"))?;
+        let _ = fs::remove_file(&probe);
+
+        if migrate && old_root != next_root && old_root.exists() {
+            let old_canon = fs::canonicalize(&old_root).unwrap_or_else(|_| old_root.clone());
+            let next_canon = fs::canonicalize(&next_root).unwrap_or_else(|_| next_root.clone());
+            if next_canon.starts_with(&old_canon) && next_canon != old_canon {
+                return Err("不能将新档案目录设在当前档案目录的子文件夹内，请重新选择独立目录".to_string());
+            }
+            copy_dir_recursive(&old_root, &next_root)?;
+        }
+
+        if !is_custom {
+            let ptr = self.archive_pointer_path();
+            if ptr.exists() {
+                let _ = fs::remove_file(ptr);
+            }
+            if let Ok(mut w) = self.archive_dir.write() {
+                *w = None;
+            }
+        } else {
+            let ptr = DataDirPointer {
+                custom_dir: next_root.to_string_lossy().to_string(),
+            };
+            let bytes = serde_json::to_vec_pretty(&ptr).map_err(|e| e.to_string())?;
+            atomic_write_file(
+                &self.default_data_dir,
+                &self.archive_pointer_path(),
+                "archive-dir.json.tmp",
+                &bytes,
+            )?;
+            if let Ok(mut w) = self.archive_dir.write() {
+                *w = Some(next_root.clone());
+            }
+        }
+
+        Ok(crate::archive_fs::get_archive_info(
+            &next_root,
+            &default_root,
+            is_custom,
+        ))
     }
 
     pub fn build_info_json(&self) -> serde_json::Value {
@@ -1462,6 +1569,14 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
         return;
     }
 
+    // ---------------- Archive Cabinet Filesystem API ----------------
+    if path_only.starts_with("/__sct_api/archive/") {
+        let resp: serde_json::Value = handle_archive_http(&state, path_only, method, &body);
+        let bytes = serde_json::to_vec(&resp).unwrap_or_default();
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, false);
+        return;
+    }
+
     // ---------------- Static Embedded Frontend Assets ----------------
     if method != "GET" && method != "HEAD" {
         write_http_response(&mut stream, "405 Method Not Allowed", "text/plain", b"Method Not Allowed", cors, false);
@@ -1489,6 +1604,206 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     }
 }
 
+fn handle_archive_http(
+    state: &LocalServerState,
+    path_only: &str,
+    method: &str,
+    body: &[u8],
+) -> serde_json::Value {
+    let parse_json = || -> Result<serde_json::Value, String> {
+        if body.is_empty() {
+            Ok(serde_json::json!({}))
+        } else {
+            serde_json::from_slice::<serde_json::Value>(body).map_err(|e| e.to_string())
+        }
+    };
+
+    if path_only == "/__sct_api/archive/info" && method == "GET" {
+        return state.get_archive_info();
+    }
+
+    if path_only == "/__sct_api/archive/trash" && method == "GET" {
+        let (root, _) = state.current_archive_dir();
+        return match crate::archive_fs::list_trash(&root) {
+            Ok(items) => serde_json::json!({ "ok": true, "items": items }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    if method != "POST" {
+        return serde_json::json!({ "ok": false, "error": "method not allowed" });
+    }
+
+    let v = match parse_json() {
+        Ok(val) => val,
+        Err(e) => return serde_json::json!({ "ok": false, "error": e }),
+    };
+
+    let (root, _) = state.current_archive_dir();
+
+    match path_only {
+        "/__sct_api/archive/pick-root" => match pick_folder_native_with_prompt("选择三尺台档案柜存储目录") {
+            Ok(Some(path_str)) => serde_json::json!({ "ok": true, "cancelled": false, "path": path_str }),
+            Ok(None) => serde_json::json!({ "ok": true, "cancelled": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        },
+        "/__sct_api/archive/set-root" => {
+            let mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("set");
+            let migrate = v.get("migrate").and_then(|x| x.as_bool()).unwrap_or(false);
+            let target = v
+                .get("targetDir")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            match state.set_archive_root(target, mode, migrate) {
+                Ok(info) => info,
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/list" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let show_hidden = v.get("showHidden").and_then(|x| x.as_bool()).unwrap_or(false);
+            match crate::archive_fs::list_dir(&root, rel, show_hidden) {
+                Ok(entries) => serde_json::json!({ "ok": true, "relPath": rel, "entries": entries }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/tree" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let max_depth = v.get("maxDepth").and_then(|x| x.as_u64()).unwrap_or(4) as usize;
+            let show_hidden = v.get("showHidden").and_then(|x| x.as_bool()).unwrap_or(false);
+            match crate::archive_fs::get_tree(&root, rel, max_depth, show_hidden) {
+                Ok(nodes) => serde_json::json!({ "ok": true, "nodes": nodes }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/search" => {
+            let query = v.get("query").and_then(|x| x.as_str()).unwrap_or("");
+            let scope = v.get("scopeRelPath").and_then(|x| x.as_str()).unwrap_or("");
+            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(100) as usize;
+            let show_hidden = v.get("showHidden").and_then(|x| x.as_bool()).unwrap_or(false);
+            match crate::archive_fs::search_entries(&root, query, scope, limit, show_hidden) {
+                Ok(entries) => serde_json::json!({ "ok": true, "entries": entries }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/recent" => {
+            let limit = v.get("limit").and_then(|x| x.as_u64()).unwrap_or(30) as usize;
+            let show_hidden = v.get("showHidden").and_then(|x| x.as_bool()).unwrap_or(false);
+            match crate::archive_fs::list_recent_files(&root, limit, show_hidden) {
+                Ok(entries) => serde_json::json!({ "ok": true, "entries": entries }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/mkdir" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            match crate::archive_fs::create_dir(&root, rel) {
+                Ok(entry) => serde_json::json!({ "ok": true, "entry": entry }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/write" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let base64 = v.get("base64").and_then(|x| x.as_str()).unwrap_or("");
+            let conflict_mode = v.get("conflictMode").and_then(|x| x.as_str()).unwrap_or("rename");
+            match crate::archive_fs::write_file_base64(&root, rel, base64, conflict_mode) {
+                Ok(entry) => serde_json::json!({ "ok": true, "entry": entry }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/read" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let max_bytes = v.get("maxBytes").and_then(|x| x.as_u64());
+            match crate::archive_fs::read_file_preview(&root, rel, max_bytes) {
+                Ok(res) => res,
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/rename" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let new_name = v.get("newName").and_then(|x| x.as_str()).unwrap_or("");
+            match crate::archive_fs::rename_item(&root, rel, new_name) {
+                Ok(res) => res,
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/move" => {
+            let src_paths: Vec<String> = v
+                .get("srcRelPaths")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|it| it.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let dest_dir = v.get("destDirRelPath").and_then(|x| x.as_str()).unwrap_or("");
+            match crate::archive_fs::move_items(&root, &src_paths, dest_dir) {
+                Ok(moved) => serde_json::json!({ "ok": true, "moved": moved }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/trash" => {
+            let rel_paths: Vec<String> = v
+                .get("relPaths")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|it| it.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match crate::archive_fs::trash_items(&root, &rel_paths) {
+                Ok(items) => serde_json::json!({ "ok": true, "items": items }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/trash/restore" => {
+            let ids: Vec<String> = v
+                .get("ids")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|it| it.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            match crate::archive_fs::restore_trash_items(&root, &ids) {
+                Ok(restored) => serde_json::json!({ "ok": true, "restored": restored }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/trash/empty" => {
+            let ids: Option<Vec<String>> = v.get("ids").and_then(|x| x.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|it| it.as_str().map(String::from))
+                    .collect()
+            });
+            match crate::archive_fs::empty_trash(&root, ids.as_deref()) {
+                Ok(removed) => serde_json::json!({ "ok": true, "removed": removed }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/open" => {
+            let rel = v.get("relPath").and_then(|x| x.as_str()).unwrap_or("");
+            let reveal = v.get("reveal").and_then(|x| x.as_bool()).unwrap_or(false);
+            match crate::archive_fs::open_or_reveal_in_os(&root, rel, reveal) {
+                Ok(()) => serde_json::json!({ "ok": true }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/archive/import-native" => {
+            let dest = v.get("destDirRelPath").and_then(|x| x.as_str()).unwrap_or("");
+            match crate::archive_fs::import_native_files(&root, dest) {
+                Ok(entries) => serde_json::json!({ "ok": true, "entries": entries }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        _ => serde_json::json!({ "ok": false, "error": "unknown archive api endpoint" }),
+    }
+}
+
 pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
     let listener = TcpListener::bind(("127.0.0.1", DEFAULT_PORT))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
@@ -1512,10 +1827,17 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
         .unwrap_or_else(|| default_data_dir.clone());
     let _ = fs::create_dir_all(&active_data_dir);
 
+    let active_archive_dir = fs::read_to_string(default_data_dir.join("archive-dir.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<DataDirPointer>(&s).ok())
+        .map(|p| PathBuf::from(p.custom_dir))
+        .filter(|p| p.exists() || fs::create_dir_all(p).is_ok());
+
     let state = LocalServerState {
         port,
         default_data_dir,
         data_dir: Arc::new(RwLock::new(active_data_dir)),
+        archive_dir: Arc::new(RwLock::new(active_archive_dir)),
         io_lock: Arc::new(Mutex::new(())),
     };
 

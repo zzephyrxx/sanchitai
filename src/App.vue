@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { NConfigProvider, darkTheme } from 'naive-ui';
 import type { WatermarkProps } from 'naive-ui';
 import { schedulePushToBridge, useDesktopBridge } from './utils/desktop-bridge';
@@ -10,6 +10,7 @@ import { useUpdaterStore } from './store/modules/updater';
 import { useWorkDataStore } from './store/modules/work-data';
 import UpdateNotifier from './components/common/update-notifier.vue';
 import AppLockOverlay from './components/custom/app-lock-overlay.vue';
+import ArchiveSaveModal from './components/custom/archive-save-modal.vue';
 import CloseConfirmModal from './components/custom/close-confirm-modal.vue';
 import OnboardingGuideModal from './components/custom/onboarding-guide-modal.vue';
 
@@ -23,8 +24,38 @@ const workStore = useWorkDataStore();
 const updaterStore = useUpdaterStore();
 const desktopBridge = useDesktopBridge();
 
+function handleGlobalContextMenu(e: MouseEvent) {
+  // 已被页面自定义右键菜单处理（如档案柜、标签页等）时直接放行
+  if (e.defaultPrevented) return;
+  const target = e.target as HTMLElement | null;
+  if (!target) {
+    e.preventDefault();
+    return;
+  }
+  // 输入框 / 文本域 / 富文本可编辑区放行原生右键，方便复制粘贴
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.isContentEditable ||
+    Boolean(target.closest('input, textarea, [contenteditable="true"], [data-allow-contextmenu]'))
+  ) {
+    return;
+  }
+  // 已划选文字时放行原生复制右键菜单
+  const sel = window.getSelection();
+  if (sel && sel.toString().trim().length > 0) {
+    return;
+  }
+  e.preventDefault();
+}
+
 onMounted(() => {
   updaterStore.scheduleAutoCheck();
+  window.addEventListener('contextmenu', handleGlobalContextMenu);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('contextmenu', handleGlobalContextMenu);
 });
 
 // 当桌面端本机桥接启用时，业务数据发生变更后防抖推送至本机磁盘同步文件
@@ -46,7 +77,11 @@ watch(
     workStore.volunteerActivities,
     workStore.workspaceConfig,
     workStore.partyGroupNames,
-    workStore.youthCommitteeSlots
+    workStore.youthCommitteeSlots,
+    workStore.committeeSlots,
+    workStore.monthlyTaskTemplates,
+    workStore.archiveTemplateConfig,
+    workStore.archiveLinks
   ],
   () => {
     schedulePushToBridge();
@@ -101,6 +136,8 @@ const watermarkProps = computed<WatermarkProps>(() => {
       <AppLockOverlay />
       <!-- 三尺台：桌面端首次关闭窗口行为确认弹窗 -->
       <CloseConfirmModal />
+      <!-- 三尺台：全局统一「存入档案柜」归档确认弹窗 -->
+      <ArchiveSaveModal />
       <!-- 三尺台：GitHub Release 右上角更新提示弹窗 -->
       <UpdateNotifier />
       <!-- 三尺台：首次两段式全屏画册引导 & 10 项核心秘籍 -->

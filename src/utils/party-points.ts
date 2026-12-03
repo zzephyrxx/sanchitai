@@ -469,6 +469,7 @@ export async function exportBranchPointsExcel(opts: {
   records: readonly Sct.PointRecord[];
   memberMap: ReadonlyMap<string, Sct.Member>;
   privacyMode?: Sct.ExportPrivacyMode;
+  target?: 'external' | 'archive';
 }): Promise<'saved' | 'cancelled'> {
   const XLSX = await import('xlsx');
   const privacyMode = opts.privacyMode ?? 'masked';
@@ -541,17 +542,30 @@ export async function exportBranchPointsExcel(opts: {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   });
 
+  const suggestedName = `${opts.branchName}_${opts.year}年度党员积分记录表${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
+  const types = [
+    {
+      description: 'Excel 工作簿',
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      extensions: ['.xlsx']
+    }
+  ];
+
+  if (opts.target === 'archive') {
+    const { promptSaveToArchive } = await import('@/utils/archive-bus');
+    const res = await promptSaveToArchive({
+      blobOrFactory: blob,
+      suggestedName,
+      types,
+      sourceModule: 'points',
+      sourceLabel: `${opts.year}年度党员积分记录表`,
+      defaultTags: ['党员积分']
+    });
+    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+  }
+
   const { saveFileWithPicker } = await import('@/utils/save-file');
-  const res = await saveFileWithPicker(blob, {
-    suggestedName: `${opts.branchName}_${opts.year}年度党员积分记录表${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`,
-    types: [
-      {
-        description: 'Excel 工作簿',
-        mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        extensions: ['.xlsx']
-      }
-    ]
-  });
+  const res = await saveFileWithPicker(blob, { suggestedName, types });
   return res.status === 'saved' ? 'saved' : 'cancelled';
 }
 

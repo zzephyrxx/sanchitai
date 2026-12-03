@@ -236,6 +236,10 @@ export interface BackupShape {
   workspace_config?: Sct.WorkspaceConfig;
   party_groups?: string[];
   youth_committee_slots?: Sct.YouthCommitteeSlot[];
+  committee_slots?: Sct.CommitteeRoleSlot[];
+  monthly_task_templates?: Sct.MonthlyTaskTemplate[];
+  archive_template_config?: Sct.ArchiveTemplateConfig;
+  archive_links?: Sct.ArchiveFileLink[];
   academy_flow?: unknown;
   knowledge_custom_items?: unknown;
   knowledge_hidden_ids?: string[];
@@ -341,6 +345,15 @@ export function migrateBackupShape(raw: unknown): BackupShape {
     youth_committee_slots: Array.isArray(src.youth_committee_slots)
       ? (src.youth_committee_slots as Sct.YouthCommitteeSlot[])
       : undefined,
+    committee_slots: Array.isArray(src.committee_slots) ? (src.committee_slots as Sct.CommitteeRoleSlot[]) : undefined,
+    monthly_task_templates: Array.isArray(src.monthly_task_templates)
+      ? (src.monthly_task_templates as Sct.MonthlyTaskTemplate[])
+      : undefined,
+    archive_template_config:
+      src.archive_template_config && typeof src.archive_template_config === 'object'
+        ? (src.archive_template_config as Sct.ArchiveTemplateConfig)
+        : undefined,
+    archive_links: Array.isArray(src.archive_links) ? (src.archive_links as Sct.ArchiveFileLink[]) : undefined,
     academy_flow: src.academy_flow,
     knowledge_custom_items: src.knowledge_custom_items,
     knowledge_hidden_ids: Array.isArray(src.knowledge_hidden_ids) ? (src.knowledge_hidden_ids as string[]) : undefined,
@@ -460,6 +473,10 @@ export async function exportBackup(): Promise<BackupShape> {
     workspace_config: metaMap.get('workspace-config') as Sct.WorkspaceConfig | undefined,
     party_groups: metaMap.get('party-groups') as string[] | undefined,
     youth_committee_slots: metaMap.get('youth-committee-slots') as Sct.YouthCommitteeSlot[] | undefined,
+    committee_slots: metaMap.get('committee-slots') as Sct.CommitteeRoleSlot[] | undefined,
+    monthly_task_templates: metaMap.get('monthly-task-templates') as Sct.MonthlyTaskTemplate[] | undefined,
+    archive_template_config: metaMap.get('archive-template-config') as Sct.ArchiveTemplateConfig | undefined,
+    archive_links: metaMap.get('archive-links') as Sct.ArchiveFileLink[] | undefined,
     academy_flow: metaMap.get('academy-flow'),
     knowledge_custom_items: metaMap.get('knowledge-custom-items'),
     knowledge_hidden_ids: metaMap.get('knowledge-hidden-ids') as string[] | undefined,
@@ -664,6 +681,26 @@ async function replaceCoreTables(shape: BackupShape): Promise<void> {
       } else {
         await db.meta.delete('youth-committee-slots');
       }
+      if (Array.isArray(shape.committee_slots)) {
+        await db.meta.put({ key: 'committee-slots', value: shape.committee_slots });
+      } else {
+        await db.meta.delete('committee-slots');
+      }
+      if (Array.isArray(shape.monthly_task_templates)) {
+        await db.meta.put({ key: 'monthly-task-templates', value: shape.monthly_task_templates });
+      } else {
+        await db.meta.delete('monthly-task-templates');
+      }
+      if (shape.archive_template_config && typeof shape.archive_template_config === 'object') {
+        await db.meta.put({ key: 'archive-template-config', value: shape.archive_template_config });
+      } else {
+        await db.meta.delete('archive-template-config');
+      }
+      if (Array.isArray(shape.archive_links)) {
+        await db.meta.put({ key: 'archive-links', value: shape.archive_links });
+      } else {
+        await db.meta.delete('archive-links');
+      }
     }
   );
 }
@@ -783,6 +820,10 @@ export async function clearAllData(): Promise<void> {
       await db.meta.bulkDelete([
         'party-groups',
         'youth-committee-slots',
+        'committee-slots',
+        'monthly-task-templates',
+        'archive-template-config',
+        'archive-links',
         'point-rules',
         'point-schemes',
         'point-year-scheme',

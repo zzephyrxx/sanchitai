@@ -1,6 +1,6 @@
 /**
- * 三尺台 v0.2.8 高校党建工作台配置：
- * - 左下角「模块管理」元数据（除总览 / 花名册 / 设置核心必留外，全部菜单模块与座位图均支持按需启停）
+ * 三尺台 v0.2.9 高校党建工作台配置：
+ * - 左下角「模块管理」元数据（除总览 / 人员 / 设置核心必留外，全部菜单模块与座位图均支持按需启停）
  * - 成员全生命周期状态元数据与判定纯函数
  * - 新转入党员纸质档案标准核查清单
  */
@@ -8,7 +8,7 @@
 import { ref } from 'vue';
 
 export const DEFAULT_BRANCH_NAME = '高校学生党支部';
-export const ONBOARDING_CURRENT_VERSION = '0.2.8';
+export const ONBOARDING_CURRENT_VERSION = '0.2.9';
 export const WORKSPACE_CONFIG_STORAGE_KEY = 'sct:workspace-config:v1';
 
 export type WorkshopModuleGroup = 'core_ext' | 'ledger' | 'library';
@@ -29,7 +29,7 @@ export interface WorkshopModuleMeta {
 export const WORKSHOP_MODULE_GROUPS: ReadonlyArray<{ key: WorkshopModuleGroup; titleZh: string; titleEn: string }> = [
   { key: 'core_ext', titleZh: '工作台与组织', titleEn: 'Workbench & Org' },
   { key: 'ledger', titleZh: '党务台账', titleEn: 'Party Ledgers' },
-  { key: 'library', titleZh: '资料库与工具', titleEn: 'Library & Tools' }
+  { key: 'library', titleZh: '党务资源', titleEn: 'Party Resources' }
 ];
 
 export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
@@ -39,10 +39,22 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'calendar',
     icon: 'lucide:calendar-days',
     color: '#A81C24',
-    titleZh: '工作台历',
-    titleEn: 'Work Calendar',
-    descZh: '月/周/日日程排期、三会一课联动与台账日程统筹',
+    titleZh: '台历',
+    titleEn: 'Calendar',
+    descZh: '月/周/日日程排期、本月必办拖拽排期与台账联动',
     descEn: 'Monthly/weekly schedule & meeting planning'
+  },
+  {
+    key: 'archive',
+    group: 'core_ext',
+    routeName: 'archive',
+    icon: 'lucide:folder-tree',
+    color: 'var(--sct-ink)',
+    titleZh: '档案柜',
+    titleEn: 'Archive Cabinet',
+    descZh: '本地工作文件管理器，按学期与月度留存公文、台账与活动材料',
+    descEn: 'Local file manager for semester & monthly work archives',
+    badgeZh: 'v0.2.9 新增'
   },
   {
     key: 'structure',
@@ -50,10 +62,10 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'structure',
     icon: 'lucide:network',
     color: '#7c5cd6',
-    titleZh: '组织架构',
-    titleEn: 'Org Structure',
-    descZh: '支委会脑图指派、党小组分区与 25 步可视化发展流程图',
-    descEn: 'Branch committee mind map, party groups & 25-step flowchart'
+    titleZh: '组织与流程',
+    titleEn: 'Org & Flowcharts',
+    descZh: '动态支委脑图与职责编辑、党小组管理及 25 步可视化发展流程图',
+    descEn: 'Flexible branch committee chart, party groups & 25-step flowchart'
   },
   {
     key: 'seatmap',
@@ -62,9 +74,9 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     color: '#0f766e',
     titleZh: '人员座位图',
     titleEn: 'Visual Seat Map',
-    descZh: '花名册内启用教室/会议室拖拽排座、欠缴红点角标与打印座次表',
+    descZh: '人员页内启用教室/会议室拖拽排座、欠缴红点角标与打印座次表',
     descEn: 'Drag-and-drop seating board & printable seating charts in Members',
-    badgeZh: '花名册子视图'
+    badgeZh: '人员子视图'
   },
   {
     key: 'meetings',
@@ -94,7 +106,7 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'ledger_fees',
     icon: 'lucide:coins',
     color: '#15803d',
-    titleZh: '党费台账',
+    titleZh: '党费收缴',
     titleEn: 'Party Dues',
     descZh: '按月收缴矩阵、批量登记已缴、欠缴提醒与台账导出',
     descEn: 'Monthly dues matrix, batch status updates & unpaid tracking'
@@ -131,8 +143,7 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     titleZh: '志愿时长',
     titleEn: 'Volunteer Hours',
     descZh: '活动/成员双视角统计、微信接龙识人与双表公示导出',
-    descEn: 'Activity & member views, WeChat parser & public exports',
-    badgeZh: 'v0.2.8 新增'
+    descEn: 'Activity & member views, WeChat parser & public exports'
   },
   {
     key: 'knowledge',
@@ -140,7 +151,7 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'library_knowledge',
     icon: 'lucide:graduation-cap',
     color: '#0f766e',
-    titleZh: '党建知识库',
+    titleZh: '知识库',
     titleEn: 'Knowledge Base',
     descZh: '离线党内法规一图读懂、自定义图解与学习笔记归档',
     descEn: 'Offline visual guides & custom markdown study notes'
@@ -151,8 +162,8 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'library_policy',
     icon: 'lucide:landmark',
     color: '#A81C24',
-    titleZh: '政策文件库',
-    titleEn: 'Policy Library',
+    titleZh: '政策文件',
+    titleEn: 'Policy Documents',
     descZh: '高频党建条例要点卡与本单位 PDF / Word 文件本地归档',
     descEn: 'Core regulations & local document archive'
   },
@@ -162,8 +173,8 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
     routeName: 'library_docs',
     icon: 'lucide:folder-open',
     color: '#2563eb',
-    titleZh: '公文模板库',
-    titleEn: 'Doc Templates',
+    titleZh: '材料库',
+    titleEn: 'Documents',
     descZh: '常用支部会议记录、决议与通知模板一键套用起草',
     descEn: 'Standard templates for notices, minutes & resolutions'
   },
@@ -182,6 +193,7 @@ export const WORKSHOP_MODULES: readonly WorkshopModuleMeta[] = [
 
 export const DEFAULT_ENABLED_MODULES: Record<Sct.OptionalModuleKey, boolean> = {
   calendar: true,
+  archive: true,
   structure: true,
   seatmap: true,
   meetings: true,
@@ -271,6 +283,7 @@ export const reactiveEnabledModules = ref<Record<Sct.OptionalModuleKey, boolean>
 /** 路由名到可选模块键的映射（总览 dashboard、花名册 ledger_members、设置 settings 常驻必留） */
 export const ROUTE_TO_OPTIONAL_MODULE: Record<string, Sct.OptionalModuleKey> = {
   calendar: 'calendar',
+  archive: 'archive',
   structure: 'structure',
   ledger_meetings: 'meetings',
   ledger_development: 'development',

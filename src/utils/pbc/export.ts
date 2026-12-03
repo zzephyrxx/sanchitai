@@ -34,19 +34,29 @@ export async function saveBlob(blob: Blob, filename: string, direct = false): Pr
   await saveFileWithPicker(blob, { suggestedName: filename });
 }
 
-/** 单页高清导出 */
-export async function downloadPage(
+/** 渲染单页高清 Blob 与推荐文件名（供导出或存入档案柜共用） */
+export async function renderPageBlob(
   kind: PageKind,
   S: PbcState,
-  opt: { scale?: number; type?: string; quality?: number; direct?: boolean } = {}
-): Promise<Blob> {
+  opt: { scale?: number; type?: string; quality?: number } = {}
+): Promise<{ blob: Blob; filename: string }> {
   const scale = opt.scale || 2;
   const type = opt.type || 'image/png';
   const quality = opt.quality === undefined ? 0.94 : opt.quality;
   const blob = await toBlob(kind, S, scale, type, quality);
   const ext = type === 'image/jpeg' ? 'jpg' : 'png';
   const pageName = kind === 'cover' ? '封面' : '内页';
-  await saveBlob(blob, `${safeName(S.name)}_政治生日卡_${pageName}.${ext}`, opt.direct);
+  return { blob, filename: `${safeName(S.name)}_政治生日卡_${pageName}.${ext}` };
+}
+
+/** 单页高清导出 */
+export async function downloadPage(
+  kind: PageKind,
+  S: PbcState,
+  opt: { scale?: number; type?: string; quality?: number; direct?: boolean } = {}
+): Promise<Blob> {
+  const { blob, filename } = await renderPageBlob(kind, S, opt);
+  await saveBlob(blob, filename, opt.direct);
   return blob;
 }
 

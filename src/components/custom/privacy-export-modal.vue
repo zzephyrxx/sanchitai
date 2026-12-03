@@ -10,18 +10,21 @@ interface Props {
   summary?: string;
   loading?: boolean;
   confirmText?: string;
+  showArchive?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   title: '导出选项与隐私分级',
   summary: '默认导出「脱敏公示版」，身份证号与手机号将自动掩码处理；仅上报上级党组织核验时再启用「全量报送版」。',
   loading: false,
-  confirmText: '确认导出'
+  confirmText: '确认导出',
+  showArchive: false
 });
 
 const emit = defineEmits<{
   'update:show': [value: boolean];
   confirm: [mode: Sct.ExportPrivacyMode];
+  archive: [mode: Sct.ExportPrivacyMode];
 }>();
 
 const { bi } = useSctI18n();
@@ -49,6 +52,14 @@ function handleConfirm() {
     return;
   }
   emit('confirm', mode.value);
+}
+
+function handleArchive() {
+  if (mode.value === 'full' && !fullConfirmed.value) {
+    window.$message?.warning('请先勾选确认「全量报送版」隐私保护承诺');
+    return;
+  }
+  emit('archive', mode.value);
 }
 </script>
 
@@ -132,8 +143,20 @@ function handleConfirm() {
     </div>
 
     <template #footer>
-      <div class="flex items-center justify-end gap-8px">
+      <div class="flex flex-wrap items-center justify-end gap-8px">
         <NButton size="small" :disabled="loading" @click="handleClose">{{ bi('取消', 'Cancel') }}</NButton>
+        <NButton
+          v-if="showArchive"
+          size="small"
+          type="info"
+          secondary
+          :loading="loading"
+          :disabled="mode === 'full' && !fullConfirmed"
+          @click="handleArchive"
+        >
+          <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+          {{ bi('存入档案柜', 'Save to Archive') }}
+        </NButton>
         <NButton
           size="small"
           type="primary"

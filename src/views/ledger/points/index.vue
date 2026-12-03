@@ -179,7 +179,10 @@ const offPointsTour = onTourCommand(cmd => {
 });
 onBeforeUnmount(offPointsTour);
 
-async function handleExportExcelWithPrivacy(privacyMode: Sct.ExportPrivacyMode) {
+async function handleExportExcelWithPrivacy(
+  privacyMode: Sct.ExportPrivacyMode,
+  target: 'external' | 'archive' = 'external'
+) {
   exporting.value = true;
   try {
     const status = await exportBranchPointsExcel({
@@ -189,11 +192,14 @@ async function handleExportExcelWithPrivacy(privacyMode: Sct.ExportPrivacyMode) 
       summaries: allSummaries.value,
       records: workStore.pointRecords,
       memberMap: workStore.memberById,
-      privacyMode
+      privacyMode,
+      target
     });
     if (status === 'saved') {
       exportModalShow.value = false;
-      window.$message?.success('已导出《支部积分汇总表》+《全员积分明细流水》Excel');
+      if (target === 'external') {
+        window.$message?.success('已导出《支部积分汇总表》+《全员积分明细流水》Excel');
+      }
     }
   } catch (err) {
     window.$message?.error(`导出失败：${(err as Error).message}`);
@@ -625,7 +631,9 @@ function rowProps(row: MemberYearPointSummary) {
       v-model:show="exportModalShow"
       title="导出《党员积分记录表》Excel"
       :loading="exporting"
-      @confirm="handleExportExcelWithPrivacy"
+      show-archive
+      @confirm="mode => handleExportExcelWithPrivacy(mode, 'external')"
+      @archive="mode => handleExportExcelWithPrivacy(mode, 'archive')"
     />
   </div>
 </template>

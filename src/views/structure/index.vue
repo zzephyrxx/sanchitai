@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { NPopconfirm } from 'naive-ui';
+import { COMMITTEE_ROLE_PRESETS, getDefaultDutyForRole } from '@/constants/committee-roles';
+import type { CommitteeRolePreset } from '@/constants/committee-roles';
 import { DEV_NODES } from '@/constants/dev-nodes';
 import type { DevNodeDef } from '@/constants/dev-nodes';
 import { onTourCommand } from '@/utils/onboarding-bus';
@@ -14,133 +16,129 @@ defineOptions({ name: 'StructurePage' });
 const workStore = useWorkDataStore();
 const { bi } = useSctI18n();
 
-const ROLE_SLOTS = ['书记', '副书记', '组织委员', '宣传委员', '纪检委员'] as const;
-
-function memberOfRole(role: string) {
-  return workStore.activeMembers.find(m => m.role === role);
+// 点击思维导图成员或岗位详情「查看人员档案」时打开详情卡
+const memberCardShow = ref(false);
+const selectedMemberId = ref<string | null>(null);
+function handleSelectMember(m: Sct.Member) {
+  selectedMemberId.value = m.id;
+  memberCardShow.value = true;
 }
 
-const assignState = reactive<{
-  mode: 'core' | 'youth';
-  role: string;
-  youthSlotId: string | null;
+// ---------------- 支委会岗位详情与配置弹窗（指派/更换/清空/修改岗位名称与职责/删除岗位） ----------------
+const slotDetailModal = reactive<{
   show: boolean;
+  slotId: string;
+  level: Sct.CommitteeRoleLevel;
+  title: string;
+  duty: string;
+  memberId: string | null;
+  originalMemberId: string | null;
 }>({
-  mode: 'core',
-  role: '',
-  youthSlotId: null,
-  show: false
-});
-const assignValue = ref<string | null>(null);
-
-function openAssign(role: string) {
-  assignState.mode = 'core';
-  assignState.role = role;
-  assignState.youthSlotId = null;
-  assignValue.value = memberOfRole(role)?.id ?? null;
-  assignState.show = true;
-}
-
-function openAssignYouth(slot: Sct.YouthCommitteeSlot) {
-  assignState.mode = 'youth';
-  assignState.role = slot.title;
-  assignState.youthSlotId = slot.id;
-  assignValue.value = slot.member_id ?? null;
-  assignState.show = true;
-}
-
-async function handleAssign() {
-  if (!assignValue.value) return;
-  const memberId = assignValue.value;
-  const member = workStore.memberOf(memberId);
-  if (member && member.type !== '正式党员') {
-    window.$message?.warning(
-      bi(
-        '仅正式党员具有被选举权，预备党员等不能担任支委职务',
-        'Only Full Party Members can be elected to committee positions'
-      )
-    );
-    return;
-  }
-
-  if (assignState.mode === 'youth' && assignState.youthSlotId) {
-    await workStore.assignYouthCommitteeMember(assignState.youthSlotId, memberId);
-    window.$message?.success(`「${assignState.role}」已由 ${member?.name} 担任`);
-    assignState.show = false;
-    return;
-  }
-
-  // 若该成员原担任某个青年委员槽位，先同步清空其青年委员槽位
-  const prevYouthSlot = workStore.youthCommitteeSlots.find(s => s.member_id === memberId);
-  if (prevYouthSlot) {
-    await workStore.assignYouthCommitteeMember(prevYouthSlot.id, null);
-  }
-  if (member && member.role) {
-    await workStore.updateMember(member.id, { role: '' });
-  }
-  // 清理全库中历史上仍持有该岗位的记录（含转出中成员，避免取消转出后出现双书记/双支委）
-  const prevHolders = workStore.members.filter(m => m.role === assignState.role && m.id !== memberId);
-  for (const prev of prevHolders) {
-    await workStore.updateMember(prev.id, { role: '' });
-  }
-  await workStore.updateMember(memberId, { role: assignState.role });
-  window.$message?.success(`「${assignState.role}」已由 ${member?.name} 担任`);
-  assignState.show = false;
-}
-
-async function clearRole(role: string) {
-  const prev = memberOfRole(role);
-  if (prev) {
-    await workStore.updateMember(prev.id, { role: '' });
-    window.$message?.success(`「${role}」岗位已清空`);
-  }
-}
-
-async function clearYouthRole(slotId: string) {
-  await workStore.assignYouthCommitteeMember(slotId, null);
-  window.$message?.success('该青年委员岗位已清空');
-}
-
-// ---------------- 青年委员新增 / 编辑弹窗 ----------------
-const youthModalShow = ref(false);
-const editingYouthSlotId = ref<string | null>(null);
-const youthForm = reactive({
-  title: '青年委员',
-  duty: '联系青年团员 · 组织文体实践与推优入党'
+  show: false,
+  slotId: '',
+  level: 'committee',
+  title: '',
+  duty: '',
+  memberId: null,
+  originalMemberId: null
 });
 
-function openAddYouthModal() {
-  editingYouthSlotId.value = null;
-  youthForm.title = '青年委员';
-  youthForm.duty = '联系青年团员 · 组织文体实践与推优入党';
-  youthModalShow.value = true;
+function openSlotDetail(slot: Sct.CommitteeRoleSlot) {
+  slotDetailModal.slotId = slot.id;
+  slotDetailModal.level = slot.level;
+  slotDetailModal.title = slot.title;
+  slotDetailModal.duty = slot.duty;
+  slotDetailModal.memberId = slot.member_id ?? null;
+  slotDetailModal.originalMemberId = slot.member_id ?? null;
+  slotDetailModal.show = true;
 }
 
-function openEditYouthModal(slot: Sct.YouthCommitteeSlot) {
-  editingYouthSlotId.value = slot.id;
-  youthForm.title = slot.title;
-  youthForm.duty = slot.duty || '联系青年团员 · 组织文体实践与推优入党';
-  youthModalShow.value = true;
+function resetSlotDetailDefaultDuty() {
+  slotDetailModal.duty = getDefaultDutyForRole(slotDetailModal.title);
 }
 
-async function handleSaveYouthModal() {
-  const cleanTitle = youthForm.title.trim() || '青年委员';
-  if (editingYouthSlotId.value) {
-    await workStore.updateYouthCommitteeSlot(editingYouthSlotId.value, {
-      title: cleanTitle,
-      duty: youthForm.duty.trim()
-    });
-    window.$message?.success(`已更新岗位「${cleanTitle}」`);
-  } else {
-    await workStore.addYouthCommitteeSlot(cleanTitle, youthForm.duty.trim());
-    window.$message?.success(`已新增「${cleanTitle}」岗位，可点击卡片指派正式党员`);
+async function handleSaveSlotDetail() {
+  const cleanTitle = slotDetailModal.title.trim();
+  if (!cleanTitle) {
+    window.$message?.warning('请输入岗位名称');
+    return;
   }
-  youthModalShow.value = false;
+  await workStore.saveCommitteeSlot(slotDetailModal.slotId, {
+    title: cleanTitle,
+    duty: slotDetailModal.duty.trim(),
+    memberId: slotDetailModal.memberId
+  });
+  window.$message?.success(`已更新「${cleanTitle}」岗位设置`);
+  slotDetailModal.show = false;
 }
 
-async function handleRemoveYouth(slotId: string) {
-  await workStore.removeYouthCommitteeSlot(slotId);
-  window.$message?.success('已删除该青年委员岗位');
+async function handleClearSlotMember() {
+  await workStore.clearCommitteeSlotMember(slotDetailModal.slotId);
+  window.$message?.success(`已清空「${slotDetailModal.title}」岗位的任职人员`);
+  slotDetailModal.show = false;
+}
+
+async function handleRemoveSlot() {
+  const title = slotDetailModal.title;
+  await workStore.removeCommitteeSlot(slotDetailModal.slotId);
+  window.$message?.success(`已删除「${title}」岗位`);
+  slotDetailModal.show = false;
+}
+
+function handleViewSlotMemberProfile() {
+  const targetId = slotDetailModal.memberId || slotDetailModal.originalMemberId;
+  if (!targetId) return;
+  slotDetailModal.show = false;
+  selectedMemberId.value = targetId;
+  memberCardShow.value = true;
+}
+
+// ---------------- 添加委员弹窗（预设一键填充 + 自定义岗位名称、层级、职责与可选指派） ----------------
+const addSlotModal = reactive<{
+  show: boolean;
+  level: 'deputy' | 'committee';
+  title: string;
+  duty: string;
+  memberId: string | null;
+}>({
+  show: false,
+  level: 'committee',
+  title: '',
+  duty: '',
+  memberId: null
+});
+
+function applyCommitteePreset(preset: CommitteeRolePreset) {
+  addSlotModal.level = preset.level === 'deputy' ? 'deputy' : 'committee';
+  addSlotModal.title = preset.title;
+  addSlotModal.duty = preset.duty;
+}
+
+function openAddSlotModal() {
+  // 自动推荐尚未添加的常用岗位，若都已有则默认「青年委员」
+  const existingTitles = new Set(workStore.committeeSlots.map(s => s.title.trim()));
+  const recommended = COMMITTEE_ROLE_PRESETS.find(p => !existingTitles.has(p.title)) ?? COMMITTEE_ROLE_PRESETS[4];
+  applyCommitteePreset(recommended);
+  addSlotModal.memberId = null;
+  addSlotModal.show = true;
+}
+
+async function handleConfirmAddSlot() {
+  const cleanTitle = addSlotModal.title.trim();
+  if (!cleanTitle) {
+    window.$message?.warning('请输入委员岗位名称');
+    return;
+  }
+  const id = await workStore.addCommitteeSlot({
+    level: addSlotModal.level,
+    title: cleanTitle,
+    duty: addSlotModal.duty.trim() || getDefaultDutyForRole(cleanTitle),
+    memberId: addSlotModal.memberId
+  });
+  if (id) {
+    window.$message?.success(`已添加「${cleanTitle}」岗位`);
+    addSlotModal.show = false;
+  }
 }
 
 // ---------------- 党小组新增 / 重命名弹窗 ----------------
@@ -194,22 +192,11 @@ async function handleDeleteGroup(groupName: string) {
   window.$message?.success(`已删除「${groupName}」，原成员已归入未分组`);
 }
 
-async function handleMoveMemberGroup(memberId: string, targetGroupName: string) {
-  const member = workStore.members.find(m => m.id === memberId);
-  if (!member) return;
-  const currentGroup = (member.group ?? '').trim();
-  const nextGroup = targetGroupName.trim();
-  if (currentGroup === nextGroup) return;
-  await workStore.updateMember(memberId, { group: nextGroup });
-  window.$message?.success(`已将「${member.name}」调整至「${nextGroup || '未分组'}」`);
+async function handleCommitGroupEdits(updates: Array<{ memberId: string; group: string }>) {
+  if (!updates.length) return;
+  await workStore.commitPartyGroupAssignments(updates);
+  window.$message?.success(`已保存 ${updates.length} 名成员的党小组调整`);
 }
-
-const currentAssignOccupied = computed(() => {
-  if (assignState.mode === 'youth' && assignState.youthSlotId) {
-    return Boolean(workStore.youthCommitteeSlots.find(s => s.id === assignState.youthSlotId)?.member_id);
-  }
-  return Boolean(memberOfRole(assignState.role));
-});
 
 /** 仅在册正式党员有表决权、选举权和被选举权（《党章》第七条），故支委候选人仅展示在册正式党员 */
 const roleOptions = computed(() =>
@@ -220,14 +207,6 @@ const roleOptions = computed(() =>
       value: m.id
     }))
 );
-
-// 点击思维导图普通成员查看详情卡
-const memberCardShow = ref(false);
-const selectedMemberId = ref<string | null>(null);
-function handleSelectMember(m: Sct.Member) {
-  selectedMemberId.value = m.id;
-  memberCardShow.value = true;
-}
 
 // ---------------- 发展流程图 ----------------
 const flowTab = ref<'org' | 'flow'>('org');
@@ -762,33 +741,16 @@ async function handleDeleteAcademyNode() {
       <div v-if="flowTab === 'org'">
         <OrgMindmap
           :members="workStore.activeMembers"
-          :youth-slots="workStore.youthCommitteeSlots"
+          :committee-slots="workStore.committeeSlots"
           :party-group-names="workStore.partyGroupNames"
-          @assign="openAssign"
-          @clear="clearRole"
+          @open-slot-detail="openSlotDetail"
+          @add-slot="openAddSlotModal"
           @select-member="handleSelectMember"
-          @add-youth="openAddYouthModal"
-          @edit-youth="openEditYouthModal"
-          @assign-youth="openAssignYouth"
-          @clear-youth="clearYouthRole"
-          @remove-youth="handleRemoveYouth"
           @add-group="openAddGroupModal"
           @rename-group="openRenameGroupModal"
           @delete-group="handleDeleteGroup"
-          @move-member-group="handleMoveMemberGroup"
+          @commit-group-edits="handleCommitGroupEdits"
         />
-
-        <div
-          class="mt-14px rounded-10px p-12px text-12px leading-relaxed text-gray-400"
-          style="background: var(--sct-soft)"
-        >
-          {{
-            bi(
-              '点击支委节点可指派正式党员或添加多名青年委员（实时同步至人员档案）· 下方独立分区展示支部党小组，支持手动增改组名与点击查看成员详情 · 依据《中国共产党支部工作条例（试行）》第二十条',
-              'Click committee nodes to assign Full Party Members or add custom Youth Committee roles · Party Groups are displayed independently below with rename support'
-            )
-          }}
-        </div>
       </div>
 
       <!-- ============ 2. 发展流程图（标准卡片版 & 学院蛇形可视化版） ============ -->
@@ -1002,10 +964,36 @@ async function handleDeleteAcademyNode() {
       </div>
     </NCard>
 
-    <!-- 岗位指派弹窗（label-width="112" 带图标防折行） -->
-    <NModal v-model:show="assignState.show" preset="card" :title="`指派岗位：${assignState.role}`" class="w-460px">
-      <NForm label-placement="left" label-width="112" size="small">
+    <!-- 岗位详情与配置弹窗（整合指派/更换、修改岗位名与职责、清空任职、删除非书记岗位） -->
+    <NModal
+      v-model:show="slotDetailModal.show"
+      preset="card"
+      :title="`岗位详情：${slotDetailModal.title}`"
+      class="w-500px max-w-[94vw]"
+    >
+      <template v-if="slotDetailModal.memberId || slotDetailModal.originalMemberId" #header-extra>
+        <NButton size="tiny" secondary class="mr-8px" @click="handleViewSlotMemberProfile">
+          <template #icon><SvgIcon icon="lucide:id-card" /></template>
+          查看人员档案
+        </NButton>
+      </template>
+
+      <NForm label-placement="left" label-width="108" size="small">
         <NFormItem required>
+          <template #label>
+            <span class="sct-field-label">
+              <SvgIcon icon="lucide:badge-check" class="sct-field-icon" />
+              <span>岗位名称</span>
+            </span>
+          </template>
+          <NInput
+            v-model:value="slotDetailModal.title"
+            :placeholder="slotDetailModal.level === 'secretary' ? '党支部书记' : '如：组织委员、宣传委员'"
+            maxlength="20"
+          />
+        </NFormItem>
+
+        <NFormItem>
           <template #label>
             <span class="sct-field-label">
               <SvgIcon icon="lucide:user-check" class="sct-field-icon" />
@@ -1013,14 +1001,40 @@ async function handleDeleteAcademyNode() {
             </span>
           </template>
           <NSelect
-            v-model:value="assignValue"
+            v-model:value="slotDetailModal.memberId"
             :options="roleOptions"
-            :placeholder="bi('选择担任该岗位的正式党员', 'Select a Full Party Member for this role')"
+            :placeholder="bi('选择担任该岗位的正式党员（可留空待指派）', 'Select a Full Party Member')"
+            clearable
             filterable
           />
         </NFormItem>
+
+        <NFormItem>
+          <template #label>
+            <span class="sct-field-label">
+              <SvgIcon icon="lucide:clipboard-list" class="sct-field-icon" />
+              <span>岗位职责</span>
+            </span>
+          </template>
+          <div class="w-full flex flex-col gap-4px">
+            <NInput
+              v-model:value="slotDetailModal.duty"
+              type="textarea"
+              :rows="2"
+              maxlength="120"
+              placeholder="输入该岗位的职责分工说明..."
+            />
+            <div class="flex justify-end">
+              <NButton size="tiny" quaternary @click="resetSlotDetailDefaultDuty">
+                <template #icon><SvgIcon icon="lucide:rotate-ccw" class="text-12px" /></template>
+                恢复默认职责
+              </NButton>
+            </div>
+          </div>
+        </NFormItem>
       </NForm>
-      <div class="mt-4px text-12px text-gray-400">
+
+      <div class="mt-2px text-12px text-[var(--sct-muted)]">
         {{
           bi(
             '依据《党章》第七条，仅正式党员享有选举权和被选举权（预备党员、发展对象、积极分子已自动过滤）',
@@ -1028,31 +1042,36 @@ async function handleDeleteAcademyNode() {
           )
         }}
       </div>
+
       <template #footer>
-        <div class="flex justify-between">
-          <NPopconfirm
-            v-if="currentAssignOccupied"
-            @positive-click="
-              assignState.mode === 'youth' && assignState.youthSlotId
-                ? clearYouthRole(assignState.youthSlotId)
-                : clearRole(assignState.role);
-              assignState.show = false;
-            "
-          >
-            <template #trigger>
-              <NButton type="error" secondary size="small">
-                <template #icon><SvgIcon icon="lucide:user-minus" /></template>
-                清空当前岗位
-              </NButton>
-            </template>
-            确认清空「{{ assignState.role }}」岗位的当前任职人员吗？
-          </NPopconfirm>
-          <span v-else />
+        <div class="flex flex-wrap items-center justify-between gap-8px">
+          <div class="flex items-center gap-6px">
+            <NPopconfirm v-if="slotDetailModal.originalMemberId" @positive-click="handleClearSlotMember">
+              <template #trigger>
+                <NButton type="warning" secondary size="small">
+                  <template #icon><SvgIcon icon="lucide:user-minus" /></template>
+                  清空任职
+                </NButton>
+              </template>
+              确认清空「{{ slotDetailModal.title }}」岗位的当前任职人员吗？
+            </NPopconfirm>
+
+            <NPopconfirm v-if="slotDetailModal.level !== 'secretary'" @positive-click="handleRemoveSlot">
+              <template #trigger>
+                <NButton type="error" secondary size="small">
+                  <template #icon><SvgIcon icon="lucide:trash-2" /></template>
+                  删除岗位
+                </NButton>
+              </template>
+              确认删除「{{ slotDetailModal.title }}」岗位吗？（已任职成员的职务将同步清空）
+            </NPopconfirm>
+          </div>
+
           <div class="flex gap-8px">
-            <NButton size="small" @click="assignState.show = false">取消</NButton>
-            <NButton size="small" type="primary" :disabled="!assignValue" @click="handleAssign">
+            <NButton size="small" @click="slotDetailModal.show = false">取消</NButton>
+            <NButton size="small" type="primary" @click="handleSaveSlotDetail">
               <template #icon><SvgIcon icon="lucide:check" /></template>
-              确定指派
+              保存设置
             </NButton>
           </div>
         </div>
@@ -1184,38 +1203,67 @@ async function handleDeleteAcademyNode() {
       </NDrawerContent>
     </NDrawer>
 
-    <!-- 青年委员新增 / 编辑弹窗 -->
-    <NModal
-      v-model:show="youthModalShow"
-      preset="card"
-      :title="editingYouthSlotId ? '编辑青年委员岗位' : '添加青年委员岗位'"
-      class="w-460px max-w-[92vw]"
-    >
+    <!-- 添加委员岗位弹窗（预设一键填充 + 自定义名称/层级/职责/可选指派） -->
+    <NModal v-model:show="addSlotModal.show" preset="card" title="添加委员岗位" class="w-500px max-w-[94vw]">
+      <div class="mb-12px">
+        <div class="mb-6px text-12px font-semibold text-[var(--sct-muted)]">常用岗位快捷填充</div>
+        <div class="flex flex-wrap gap-6px">
+          <button
+            v-for="preset in COMMITTEE_ROLE_PRESETS"
+            :key="preset.title"
+            type="button"
+            class="cursor-pointer rounded-full border px-10px py-3px text-12px transition"
+            :class="
+              addSlotModal.title === preset.title
+                ? 'border-[var(--sct-accent)] bg-[var(--sct-soft)] font-semibold text-[var(--sct-accent)]'
+                : 'border-[var(--sct-border)] bg-[var(--sct-container)] text-[var(--sct-ink)] hover:border-[var(--sct-accent)]'
+            "
+            @click="applyCommitteePreset(preset)"
+          >
+            {{ preset.title }}
+          </button>
+        </div>
+      </div>
+
       <NForm label-placement="left" label-width="96" size="small">
+        <NFormItem label="岗位层级">
+          <NRadioGroup v-model:value="addSlotModal.level" size="small">
+            <NRadioButton value="committee">委员（第三级）</NRadioButton>
+            <NRadioButton value="deputy">副书记（第二级）</NRadioButton>
+          </NRadioGroup>
+        </NFormItem>
         <NFormItem label="岗位名称" required>
           <NInput
-            v-model:value="youthForm.title"
-            placeholder="默认「青年委员」，可备注分工如：青年委员·文体"
+            v-model:value="addSlotModal.title"
+            placeholder="如：组织委员、宣传委员、青年委员、学习委员"
             maxlength="20"
           />
         </NFormItem>
-        <NFormItem label="职责说明">
+        <NFormItem label="岗位职责">
           <NInput
-            v-model:value="youthForm.duty"
-            placeholder="如：联系青年团员 · 组织文体实践与推优入党"
-            maxlength="60"
+            v-model:value="addSlotModal.duty"
+            type="textarea"
+            :rows="2"
+            placeholder="填写该岗位的默认职责分工（后续可随时点击卡片修改）"
+            maxlength="120"
+          />
+        </NFormItem>
+        <NFormItem label="担任成员">
+          <NSelect
+            v-model:value="addSlotModal.memberId"
+            :options="roleOptions"
+            placeholder="可选：立即指派正式党员，或留空稍后指派"
+            clearable
+            filterable
           />
         </NFormItem>
       </NForm>
-      <div class="text-11px text-gray-400">
-        添加后点击卡片即可指派正式党员担任；支持根据支部规模自由增设多名青年委员。
-      </div>
       <template #footer>
         <div class="flex justify-end gap-8px">
-          <NButton size="small" @click="youthModalShow = false">取消</NButton>
-          <NButton size="small" type="primary" @click="handleSaveYouthModal">
+          <NButton size="small" @click="addSlotModal.show = false">取消</NButton>
+          <NButton size="small" type="primary" @click="handleConfirmAddSlot">
             <template #icon><SvgIcon icon="lucide:check" /></template>
-            确定保存
+            确认添加
           </NButton>
         </div>
       </template>

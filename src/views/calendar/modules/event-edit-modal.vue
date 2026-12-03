@@ -6,12 +6,24 @@ import { useWorkDataStore } from '@/store/modules/work-data';
 
 defineOptions({ name: 'EventEditModal' });
 
+export interface EventEditPreset {
+  date: string;
+  start_time: string;
+  end_time: string;
+  title?: string;
+  category?: Sct.EventCategory;
+  kind?: string;
+  location?: string;
+  agenda?: string[];
+  note?: string;
+}
+
 interface Props {
   show: boolean;
   /** 编辑模式传入完整事件 */
   event: Sct.CalEvent | null;
-  /** 新建模式预填 */
-  preset: { date: string; start_time: string; end_time: string } | null;
+  /** 新建模式预填（点击空白格或从「本月必办」拖入） */
+  preset: EventEditPreset | null;
 }
 
 const props = defineProps<Props>();
@@ -78,17 +90,17 @@ watch(
       });
     } else if (props.preset) {
       Object.assign(form, {
-        title: '',
-        category: '组织生活',
-        kind: '其他',
+        title: props.preset.title ?? '',
+        category: props.preset.category ?? '组织生活',
+        kind: props.preset.kind ?? '其他',
         date: props.preset.date,
         start_time: props.preset.start_time,
         end_time: props.preset.end_time,
-        location: '',
+        location: props.preset.location ?? '',
         owner: '',
         helper: '',
-        agenda: [],
-        note: ''
+        agenda: props.preset.agenda ? [...props.preset.agenda] : [],
+        note: props.preset.note ?? ''
       });
     }
   }

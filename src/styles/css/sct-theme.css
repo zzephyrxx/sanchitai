@@ -24,7 +24,7 @@ a.n-button {
   --sct-soft: #f3f3f5;
   --sct-muted: #71717a;
   --sct-ink: #2b2926;
-  --sct-accent: #2b2926;
+  --sct-accent: #bc0000;
   --sct-radius: 10px;
   --sct-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   --sct-font-sans:
@@ -179,7 +179,7 @@ html.dark {
   --sct-soft: #171c26;
   --sct-muted: #8b93a5;
   --sct-ink: #e8eaf0;
-  --sct-accent: #4f6ef7;
+  --sct-accent: #e03a3a;
   --sct-shadow: none;
 }
 
@@ -200,7 +200,7 @@ html[data-preset='crm-frosted-glass'] {
   --sct-soft: #e9e5d9;
   --sct-muted: #6e6a5e;
   --sct-ink: #16150f;
-  --sct-accent: #1e6b4b;
+  --sct-accent: #bc0000;
   --sct-radius: 0px;
   --sct-shadow: none;
   --sct-ok-soft: #dfe8e3;
@@ -219,7 +219,7 @@ html[data-preset='crm-frosted-glass'].dark {
   --sct-soft: #26241d;
   --sct-muted: #9e998b;
   --sct-ink: #f4f2ec;
-  --sct-accent: #34b37e;
+  --sct-accent: #e03a3a;
   --sct-radius: 0px;
   --sct-shadow: none;
   --sct-ok-soft: #172b22;
@@ -389,6 +389,8 @@ html[data-preset='crm-frosted-glass'] .dev-card,
 html[data-preset='crm-frosted-glass'] .step-node-card,
 html[data-preset='crm-frosted-glass'] .academy-node-card,
 html[data-preset='crm-frosted-glass'] .cal-side-card,
+html[data-preset='crm-frosted-glass'] .cal-monthly-drag-item,
+html[data-preset='crm-frosted-glass'] .archive-grid-card,
 html[data-preset='crm-frosted-glass'] .knowledge-card,
 html[data-preset='crm-frosted-glass'] .policy-card,
 html[data-preset='crm-frosted-glass'] .tpl-card,
@@ -408,6 +410,8 @@ html[data-preset='crm-frosted-glass'] .dev-card:hover,
 html[data-preset='crm-frosted-glass'] .step-node-card:hover,
 html[data-preset='crm-frosted-glass'] .academy-node-card:hover,
 html[data-preset='crm-frosted-glass'] .cal-side-card:hover,
+html[data-preset='crm-frosted-glass'] .cal-monthly-drag-item:hover,
+html[data-preset='crm-frosted-glass'] .archive-grid-card:hover,
 html[data-preset='crm-frosted-glass'] .knowledge-card:hover,
 html[data-preset='crm-frosted-glass'] .policy-card:hover,
 html[data-preset='crm-frosted-glass'] .tpl-card:hover,
@@ -810,7 +814,13 @@ html[data-preset='crm-frosted-glass'] .dev-stepper__track,
 html[data-preset='crm-frosted-glass'] .dev-step-pill,
 html[data-preset='crm-frosted-glass'] .s-node,
 html[data-preset='crm-frosted-glass'] .sct-update-toast,
-html[data-preset='crm-frosted-glass'] .sct-op-btn.n-button {
+html[data-preset='crm-frosted-glass'] .sct-op-btn.n-button,
+html[data-preset='crm-frosted-glass'] .archive-shell,
+html[data-preset='crm-frosted-glass'] .archive-fav-btn,
+html[data-preset='crm-frosted-glass'] .archive-tree-row,
+html[data-preset='crm-frosted-glass'] .archive-nav-btn,
+html[data-preset='crm-frosted-glass'] .archive-view-btn,
+html[data-preset='crm-frosted-glass'] .new-file-kind-card {
   border-radius: 0px !important;
   box-shadow: none !important;
 }

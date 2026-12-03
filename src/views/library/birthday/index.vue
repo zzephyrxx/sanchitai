@@ -3,12 +3,14 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute } from 'vue-router';
 import { NPopconfirm } from 'naive-ui';
 import dayjs from 'dayjs';
+import { promptSaveToArchive } from '@/utils/archive-bus';
 import {
   batchExportZip,
   batchSequential,
   downloadPage,
   downloadSheet,
   printSheet,
+  renderPageBlob,
   saveBlob,
   sheetCanvas
 } from '@/utils/pbc/export';
@@ -615,6 +617,30 @@ async function handleExportCurrent() {
   }
 }
 
+async function handleArchiveCurrent() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    const kind = viewMode.value === 'inner' ? 'inner' : 'cover';
+    const { blob, filename } = await renderPageBlob(kind, currentRenderState.value, {
+      scale: expScale.value,
+      type: expType.value
+    });
+    await promptSaveToArchive({
+      blobOrFactory: blob,
+      suggestedName: filename,
+      sourceModule: 'birthday',
+      sourceLabel: `${currentRenderState.value.name || '党员'}政治生日贺卡`,
+      suggestedTaskFolder: '政治生日贺卡',
+      defaultTags: ['政治生日']
+    });
+  } catch (err) {
+    window.$message?.error(`归档失败：${(err as Error).message}`);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function handleExportBoth() {
   if (busy.value) return;
   busy.value = true;
@@ -1159,6 +1185,10 @@ async function handleBatchExport() {
           <NButton type="primary" size="small" :loading="busy" @click="handleExportCurrent">
             <template #icon><SvgIcon icon="lucide:download" /></template>
             导出当前页
+          </NButton>
+          <NButton size="small" secondary type="info" :loading="busy" @click="handleArchiveCurrent">
+            <template #icon><SvgIcon icon="lucide:folder-tree" /></template>
+            存入档案柜
           </NButton>
           <NButton size="small" secondary :loading="busy" @click="handleExportBoth">
             <template #icon><SvgIcon icon="lucide:images" /></template>

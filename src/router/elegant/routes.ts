@@ -40,6 +40,17 @@ export const generatedRoutes: GeneratedRoute[] = [
     }
   },
   {
+    name: 'archive',
+    path: '/archive',
+    component: 'layout.base$view.archive',
+    meta: {
+      title: 'archive',
+      i18nKey: 'route.archive',
+      icon: 'lucide:folder-tree',
+      order: 5
+    }
+  },
+  {
     name: 'calendar',
     path: '/calendar',
     component: 'layout.base$view.calendar',
@@ -240,7 +251,7 @@ export const generatedRoutes: GeneratedRoute[] = [
       title: 'structure',
       i18nKey: 'route.structure',
       icon: 'lucide:network',
-      order: 5
+      order: 6
     }
   }
 ];

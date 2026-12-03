@@ -31,6 +31,7 @@ declare namespace Sct {
   /** 左下角「模块管理」可自由显隐的菜单与扩展模块（总览 / 花名册 / 设置常驻必留） */
   type OptionalModuleKey =
     | 'calendar'
+    | 'archive'
     | 'structure'
     | 'seatmap'
     | 'meetings'
@@ -422,12 +423,92 @@ declare namespace Sct {
     identity?: string;
   }
 
-  /** 自定义青年委员槽位（支持 0..N 个，仅限正式党员担任） */
+  /** 自定义青年委员槽位（旧版兼容，逐步由 CommitteeRoleSlot 统一接管） */
   interface YouthCommitteeSlot {
     id: string;
     title: string;
     duty?: string;
     member_id?: string | null;
+  }
+
+  /** 支委会岗位层级：书记常驻，副书记与各委员均支持按需增删 */
+  type CommitteeRoleLevel = 'secretary' | 'deputy' | 'committee';
+
+  /** 支委会动态岗位槽位（支持自定义岗位名、职责说明与按需增删） */
+  interface CommitteeRoleSlot {
+    id: string;
+    level: CommitteeRoleLevel;
+    title: string;
+    duty: string;
+    member_id: string | null;
+  }
+
+  /** 台历右侧栏「本月必办」可拖拽排期模板 */
+  type MonthlyTaskCadence = 'monthly' | 'quarterly' | 'yearly' | 'custom';
+
+  interface MonthlyTaskTemplate {
+    id: string;
+    title: string;
+    category: EventCategory;
+    kind: string;
+    cadence: MonthlyTaskCadence;
+    targetCount: number;
+    defaultStart: string;
+    defaultEnd: string;
+    defaultLocation?: string;
+    defaultAgenda?: string[];
+    note?: string;
+    builtin?: boolean;
+    enabled?: boolean;
+  }
+
+  /** 档案柜目录结构方案 */
+  type ArchivePeriodScheme = 'semester' | 'year' | 'custom';
+
+  interface ArchiveTemplateConfig {
+    scheme: ArchivePeriodScheme;
+    /** 春季学期起止月份（1..12），其余月份归属秋季学期 */
+    springStartMonth: number;
+    springEndMonth: number;
+    /** 周期目录命名模板，支持 {year} {nextYear} {term} */
+    periodPattern: string;
+    /** 月度目录命名模板，支持 {year} {month} {monthPad} */
+    monthPattern: string;
+    /** 事项子文件夹命名模板，支持 {date} {kind} {title} */
+    taskFolderPattern: string;
+    /** 常用快速分类子文件夹建议 */
+    presetSubfolders: string[];
+    /** 用户手动置顶的文件夹相对路径列表 */
+    pinnedFolders?: string[];
+  }
+
+  /** 档案柜业务来源模块 */
+  type ArchiveSourceModule =
+    | 'docs'
+    | 'meetings'
+    | 'calendar'
+    | 'fees'
+    | 'members'
+    | 'transfer'
+    | 'development'
+    | 'talks'
+    | 'points'
+    | 'volunteer'
+    | 'birthday'
+    | 'policy'
+    | 'manual';
+
+  /** 轻量级档案业务关联索引（真实文件存磁盘，IndexedDB 仅存关联元数据） */
+  interface ArchiveFileLink {
+    id: string;
+    relPath: string;
+    sourceModule: ArchiveSourceModule;
+    sourceId?: string;
+    sourceLabel?: string;
+    eventDate?: string;
+    tags?: string[];
+    note?: string;
+    archivedAt: string;
   }
 
   interface IdentityOption {

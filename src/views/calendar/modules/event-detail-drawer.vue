@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useRouter } from 'vue-router';
 import { EVENT_CATEGORY_COLORS } from '@/constants/sanchitai';
+import {
+  createArchiveDir,
+  importNativeFilesToArchive,
+  isArchiveBackendAvailable,
+  openArchiveInOs
+} from '@/utils/archive-bridge';
+import { baseNameOf, parentRelPath, resolveRecommendedDirPath, resolveTaskFolderName } from '@/utils/archive-templates';
 import { $t } from '@/locales';
 import { useAppStore } from '@/store/modules/app';
 import { useWorkDataStore } from '@/store/modules/work-data';
@@ -19,6 +27,7 @@ const emit = defineEmits<{
   (e: 'delete', event: Sct.CalEvent): void;
 }>();
 
+const router = useRouter();
 const appStore = useAppStore();
 const workStore = useWorkDataStore();
 const isEn = computed(() => appStore.locale === 'en-US');
@@ -94,6 +103,70 @@ function handleDelete() {
   show.value = false;
   emit('delete', target);
 }
+
+// ---------------- 事项档案柜联动 ----------------
+const linkedFiles = computed(() => {
+  const ev = event.value;
+  if (!ev) return [];
+  const baseId = ev.id.includes('-occ-') ? ev.id.split('-occ-')[0] : ev.id;
+  return workStore.archiveLinks.filter(
+    item =>
+      (item.sourceModule === 'calendar' || item.sourceModule === 'meetings') &&
+      (item.sourceId === ev.id || item.sourceId === baseId)
+  );
+});
+
+const eventArchiveDir = computed(() => {
+  const ev = event.value;
+  if (!ev) return '';
+  const folder = resolveTaskFolderName(
+    { date: ev.date, kind: ev.kind, title: ev.title },
+    workStore.archiveTemplateConfig
+  );
+  return resolveRecommendedDirPath(ev.date, workStore.archiveTemplateConfig, folder);
+});
+
+async function handleImportEventMaterials() {
+  const ev = event.value;
+  if (!ev) return;
+  if (!isArchiveBackendAvailable()) {
+    window.$message?.warning('仅三尺台桌面版支持直接导入本机文件到档案柜');
+    return;
+  }
+  try {
+    const targetDir = eventArchiveDir.value;
+    await createArchiveDir(targetDir);
+    const imported = await importNativeFilesToArchive(targetDir);
+    if (!imported.length) return;
+    for (const file of imported) {
+      await workStore.upsertArchiveLink({
+        relPath: file.relPath,
+        sourceModule: 'calendar',
+        sourceId: ev.id,
+        sourceLabel: ev.title,
+        eventDate: ev.date,
+        tags: [ev.kind || ev.category]
+      });
+    }
+    window.$message?.success(`已导入 ${imported.length} 份材料到「${targetDir}」`);
+  } catch (err) {
+    window.$message?.error(`导入材料失败：${(err as Error).message}`);
+  }
+}
+
+function goEventArchiveDir(relPath?: string) {
+  const dir = relPath ? parentRelPath(relPath) : eventArchiveDir.value;
+  show.value = false;
+  void router.push({ name: 'archive', query: { dir } });
+}
+
+async function openEventFile(relPath: string) {
+  try {
+    await openArchiveInOs(relPath, false);
+  } catch (err) {
+    window.$message?.error(`打开文件失败：${(err as Error).message}`);
+  }
+}
 </script>
 
 <template>
@@ -140,6 +213,50 @@ function handleDelete() {
           <ol class="ma-0 pl-20px text-13px leading-relaxed">
             <li v-for="(item, i) in event.agenda" :key="i">{{ item }}</li>
           </ol>
+        </div>
+
+        <!-- 事项关联档案 -->
+        <div class="rounded-10px border border-[var(--sct-border)] bg-[var(--sct-soft)]/60 p-10px">
+          <div class="flex items-center justify-between gap-6px">
+            <span class="flex items-center gap-5px text-12px font-bold text-[var(--sct-ink)]">
+              <SvgIcon icon="lucide:folder-tree" class="text-13px text-[#0f766e]" />
+              <span>{{ isEn ? `Linked Files (${linkedFiles.length})` : `事项档案材料（${linkedFiles.length}）` }}</span>
+            </span>
+            <div class="flex items-center gap-4px">
+              <NButton size="tiny" secondary @click="handleImportEventMaterials">
+                <template #icon><SvgIcon icon="lucide:upload" /></template>
+                {{ isEn ? 'Import' : '导入材料' }}
+              </NButton>
+              <NButton
+                v-if="linkedFiles.length"
+                size="tiny"
+                quaternary
+                @click="goEventArchiveDir(linkedFiles[0].relPath)"
+              >
+                {{ isEn ? 'Open' : '去档案柜' }}
+              </NButton>
+            </div>
+          </div>
+          <div v-if="linkedFiles.length" class="mt-7px flex flex-wrap gap-5px">
+            <button
+              v-for="item in linkedFiles"
+              :key="item.id"
+              type="button"
+              class="inline-flex max-w-full items-center gap-4px rounded-6px border border-[var(--sct-border)] bg-[var(--sct-container)] px-7px py-3px text-11.5px text-[var(--sct-ink)] hover:border-[#0f766e]"
+              :title="item.relPath"
+              @click="openEventFile(item.relPath)"
+            >
+              <SvgIcon icon="lucide:file-text" class="flex-shrink-0 text-12px text-[#0f766e]" />
+              <span class="truncate">{{ baseNameOf(item.relPath) }}</span>
+            </button>
+          </div>
+          <div v-else class="mt-4px text-11px text-[var(--sct-muted)]">
+            {{
+              isEn
+                ? 'Import photos, slides or notes into a dedicated folder for this event.'
+                : '可将该事项的纪要、照片或通知导入档案柜专属子文件夹留存。'
+            }}
+          </div>
         </div>
 
         <div class="flex flex-wrap gap-8px">

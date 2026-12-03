@@ -16,8 +16,9 @@ export async function exportTransferRegistryExcel(opts: {
   branchName: string;
   records: ReadonlyArray<{ transfer: Sct.TransferRecord; member?: Sct.Member }>;
   privacyMode: Sct.ExportPrivacyMode;
+  target?: 'external' | 'archive';
 }): Promise<'saved' | 'cancelled'> {
-  const { branchName, records, privacyMode } = opts;
+  const { branchName, records, privacyMode, target = 'external' } = opts;
 
   const rows = records.map(({ transfer, member }, idx) => ({
     序号: idx + 1,
@@ -42,28 +43,39 @@ export async function exportTransferRegistryExcel(opts: {
     备注: transfer.note ?? ''
   }));
 
-  const res = await saveFileWithPicker(
-    async () => {
-      const XLSX = await import('xlsx');
-      const wb = XLSX.utils.book_new();
-      const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 提示: '暂无组织关系转接记录' }]);
-      XLSX.utils.book_append_sheet(wb, ws, '组织关系转接登记表');
-      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
-      return new Blob([buf], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      });
-    },
+  const suggestedName = `${branchName}_组织关系转接登记表${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
+  const buildBlob = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 提示: '暂无组织关系转接记录' }]);
+    XLSX.utils.book_append_sheet(wb, ws, '组织关系转接登记表');
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+    return new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+  };
+  const types = [
     {
-      suggestedName: `${branchName}_组织关系转接登记表${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`,
-      types: [
-        {
-          description: 'Excel 工作簿',
-          mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          extensions: ['.xlsx']
-        }
-      ]
+      description: 'Excel 工作簿',
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      extensions: ['.xlsx']
     }
-  );
+  ];
+
+  if (target === 'archive') {
+    const { promptSaveToArchive } = await import('@/utils/archive-bus');
+    const res = await promptSaveToArchive({
+      blobOrFactory: buildBlob,
+      suggestedName,
+      types,
+      sourceModule: 'transfer',
+      sourceLabel: '组织关系转接登记表',
+      defaultTags: ['组织关系转接']
+    });
+    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+  }
+
+  const res = await saveFileWithPicker(buildBlob, { suggestedName, types });
   return res.status === 'saved' ? 'saved' : 'cancelled';
 }
 

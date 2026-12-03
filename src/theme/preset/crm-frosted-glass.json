@@ -1,6 +1,6 @@
 {
   "name": "电子纸 (KONTUR 台账)",
-  "desc": "100% 复刻 StyleKit KONTUR Ledger CRM：暖纸底幕 (#F4F2EC)、象牙白卡 (#FBFAF6)、0px 棱角分明、#DAD5C8 瑞士台账线与 #1E5C42 松林绿点睛",
+  "desc": "暖纸底幕 (#F4F2EC)、象牙白卡 (#FBFAF6)、0px 棱角分明、#DAD5C8 瑞士台账线与 #BC0000 党建深红点睛",
   "i18nkey": "theme.appearance.preset.crm-frosted-glass",
   "version": "1.0.0",
   "themePreset": "crm-frosted-glass",
@@ -8,7 +8,7 @@
   "grayscale": false,
   "colourWeakness": false,
   "recommendColor": false,
-  "themeColor": "#1E5C42",
+  "themeColor": "#BC0000",
   "otherColor": {
     "info": "#16150F",
     "success": "#1E5C42",
