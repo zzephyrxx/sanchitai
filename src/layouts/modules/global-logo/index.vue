@@ -20,7 +20,7 @@ withDefaults(defineProps<Props>(), {
   </RouterLink>
 </template>
 
-<style scoped>
+<style>
 /* 固定使用与 Logo 印章内一致的宋体字型与 900 字重，保持中文「三尺台」不受全局字体、语言与主题色影响 */
 .sct-brand-title {
   font-family: 'Songti SC', 'STSong', 'SimSun', serif !important;
@@ -29,7 +29,8 @@ withDefaults(defineProps<Props>(), {
   color: #16150f !important;
 }
 
-:global(.dark) .sct-brand-title {
-  color: #f3f4f6 !important;
+html.dark .sct-brand-title,
+.bg-inverted .sct-brand-title {
+  color: #ffffff !important;
 }
 </style>
