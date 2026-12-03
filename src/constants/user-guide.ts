@@ -1,6 +1,6 @@
 /**
- * 三尺台 v0.2.8 完整使用指南手册数据（降低自学成本，随时按关键词检索翻阅）
- * 覆盖全部 15 个功能模块、每个按钮/视图/交互细节、隐藏技巧与常见问题
+ * 三尺台 v0.2.9 完整使用指南手册数据（降低自学成本，随时按关键词检索翻阅）
+ * 覆盖全部 16 个功能模块、每个按钮/视图/交互细节、隐藏技巧与常见问题
  */
 
 export interface GuideFeaturePoint {
@@ -45,10 +45,10 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
       '以日历为中心的党务排期中枢，支持手势新建、拖拽改期、重复投影与「撕纸」撤销，与三会一课、志愿活动自动联动。',
     route: '/calendar',
     routeLabel: '打开台历',
-    tourStepId: 'calendar-topbar',
+    tourStepId: 'calendar-body',
     icon: 'lucide:calendar-days',
-    color: '#A81C24',
-    soft: 'rgba(168, 28, 36, 0.08)',
+    color: '#BC0000',
+    soft: 'rgba(188, 0, 0, 0.08)',
     features: [
       {
         name: '日 / 周 / 月三视图切换与日期导航',
@@ -61,20 +61,14 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
         howTo: '在空白格子单击弹出新建窗口；按住卡片拖到新日期松手，确认二次提示后即完成改期。'
       },
       {
-        name: '周期重复投影（每周 / 每月例会）',
-        desc: '支委会、微党课、固定学习日等周期事项可设重复规则，台历自动投影未来排期，省去重复录入。',
-        howTo: '新建或编辑事项时开启「重复规则」，选择按周/按月及截止日期即可。'
+        name: '右侧「本月必办」拖拽排期（v0.2.9 新增）',
+        desc: '台历右侧栏在「今日日程」下方常驻「本月必办」周期清单（支委会、主题党日、党课等），支持自定义频次并直接拖拽到任意日期排期。',
+        howTo: '按住「本月必办」中的条目直接拖进日历格子，自动带入模板标题与时段弹出编辑确认，并实时累计当月完成进度。'
       },
       {
-        name: '详情抽屉、状态标记与「撕纸」撤回',
-        desc: '点击任意日程卡片滑出右侧详情抽屉，可记录地点、参与人、完成状态；删除日程会触发纸张撕除动效并在底部保留撤回条。',
-        howTo: '点事项卡 → 修改状态为「进行中 / 已完成」或删除；误删时立即点底部「撤销」即可原样还原。'
-      },
-      {
-        name: '右侧今日日程栏（窄屏弹性自适应）',
-        desc: '右侧栏常驻展示今日日程、近期临近事项与分类图例；窗口较窄（< 960px）时自动收起以让位给主日历，并在顶栏右侧提供抽屉图标一键展开。',
-        howTo:
-          '点击右侧栏事项直接查看详情，按顶栏分类筛选项快速过滤「组织生活 / 党员发展 / 常规工作」；窄屏下点顶栏右侧侧栏图标即可展开今日日程抽屉。'
+        name: '周期重复投影与「撕纸」撤回',
+        desc: '支委会、微党课、固定学习日等周期事项可设重复规则自动投影；删除日程触发撕纸动效并在底部保留撤回条；窄屏下右侧栏自动折叠为顶栏抽屉。',
+        howTo: '新建/编辑时开启「重复规则」；误删时点击底部「撤销」即可原样还原。'
       }
     ],
     tips: [
@@ -89,8 +83,56 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
     ]
   },
   {
-    id: 'dashboard',
+    id: 'archive',
     no: '02',
+    group: '核心工作台',
+    title: '档案柜 · 本地工作文件管理',
+    badge: 'v0.2.9 新增',
+    summary:
+      '融合 macOS 访达与 Windows 资源管理器体验的纯本地工作档案柜，按学期/月份沉淀支部的公文、台账与活动资料，并支持各业务模块一键归档。',
+    route: '/archive',
+    routeLabel: '打开档案柜',
+    tourStepId: 'archive-workspace',
+    icon: 'lucide:folder-tree',
+    color: '#0f766e',
+    soft: 'rgba(15, 118, 110, 0.08)',
+    features: [
+      {
+        name: '学期 / 月度目录模板与自定义本地根目录',
+        desc: '默认按「学期 → 月度工作 → 专项子文件夹」组织磁盘上的真实文件（可改为自然年度或自定义规则），并支持切换至 iCloud / OneDrive / 本机任意文件夹。',
+        howTo: '点右上角「模板设置」配置学期划分与根目录；点「初始化本学期」（带二次确认）一键补齐本学期全部月度目录。'
+      },
+      {
+        name: '自由新建常见文件 & 拖拽导入归档',
+        desc: '支持零依赖离线直接新建空白/国标公文 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、Markdown (.md)、纯文本 (.txt) 与 CSV (.csv)，也可直接拖入本机文件。',
+        howTo:
+          '点「新建文件」选择格式并命名，新建后立即在右侧预览栏打开；Markdown/文本/CSV 支持在右侧直接在线编辑保存。'
+      },
+      {
+        name: '左右可调分栏、置顶文件夹、隐藏文件与安全回收站',
+        desc: '左侧目录栏与右侧预览栏均可拖动分隔条调整宽度（双击还原），支持文件夹置顶至快捷位置、显隐隐藏文件、PDF/图片大图弹窗预览，以及删除二次确认进回收站防误删。',
+        howTo: '右键任意文件或文件夹可快速打开、置顶、重命名、移动或移入回收站；按空格键可快速开关右侧预览栏。'
+      },
+      {
+        name: '全站业务导出「一键存入档案柜」',
+        desc: '在材料库、三会一课、党费收缴、人员花名册、党员积分、志愿时长与政治生日贺卡等页面导出文件时，均可一键归档至推荐的学期/月度目录并自动打上来源标签。',
+        howTo: '在各业务页面点击「存入档案柜」确认目标路径和标签即可，无需手动下载后再整理文件夹。'
+      }
+    ],
+    tips: [
+      '档案柜中的所有文件均为真实磁盘文件，可随时用 Word / Excel / 访达 / 资源管理器直接打开或备份，不会撑爆浏览器缓存。',
+      '右侧预览栏支持对文件补充自定义标签与归档备注，便于日后按关键词快速检索。'
+    ],
+    faq: [
+      {
+        q: '在档案柜里误删了文件还能找回吗？',
+        a: '可以！普通删除均需二次确认且只是移入左侧「回收站」，随时可以点击「还原」恢复到原来的目录路径。'
+      }
+    ]
+  },
+  {
+    id: 'dashboard',
+    no: '03',
     group: '核心工作台',
     title: '统计总览 & ⌘K 全局速搜',
     badge: '全局效率',
@@ -138,10 +180,10 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'members',
-    no: '03',
+    no: '04',
     group: '党务台账',
     title: '人员花名册 · 生命周期 · 座位图',
-    badge: 'v0.2.8 核心',
+    badge: '核心高频',
     summary:
       '全生命周期人员管理：支持 5 态流转、单人/批量组织关系转出、多人转入档案核查矩阵、列设置自定义扩展字段、防误删拦截与可视化座位图。',
     route: '/ledger/members',
@@ -198,7 +240,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'meetings',
-    no: '04',
+    no: '05',
     group: '党务台账',
     title: '三会一课与组织生活',
     badge: '组织生活',
@@ -241,7 +283,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'development',
-    no: '05',
+    no: '06',
     group: '党务台账',
     title: '党员发展 · 25 步规范全流程',
     badge: '核心深度',
@@ -295,14 +337,14 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'fees',
-    no: '06',
+    no: '07',
     group: '党务台账',
     title: '党费收缴 · 人×月一击矩阵',
     badge: '矩阵提效',
     summary: '告别传统 Excel 手动填表：人×月交互矩阵单击记缴、列头全月已缴、在职/学生双标准与连续欠缴自动预警。',
     route: '/ledger/fees',
     routeLabel: '打开党费收缴',
-    tourStepId: 'fees-actions',
+    tourStepId: 'fees-matrix',
     icon: 'lucide:coins',
     color: '#16a34a',
     soft: 'rgba(22, 163, 74, 0.08)',
@@ -338,7 +380,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'talks',
-    no: '07',
+    no: '08',
     group: '党务台账',
     title: '谈心谈话 · 年度覆盖追踪',
     badge: '规范留痕',
@@ -376,7 +418,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'points',
-    no: '08',
+    no: '09',
     group: '党务台账',
     title: '党员积分管理 · 60+40 分制',
     badge: '60+40 分制',
@@ -416,10 +458,10 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'volunteer',
-    no: '09',
+    no: '10',
     group: '党务台账',
     title: '志愿时长台账 · 微信接龙识人',
-    badge: 'v0.2.8 新增',
+    badge: '双表公示',
     summary: '专为支部志愿服务统计打造：支持微信群接龙名单智能解析、台历活动引入、活动/成员双视角与双表公示导出。',
     route: '/ledger/volunteer',
     routeLabel: '打开志愿时长',
@@ -458,11 +500,12 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'structure',
-    no: '10',
+    no: '11',
     group: '组织与资料',
     title: '组织架构与 25 步发展流程图',
-    badge: '可视化图谱',
-    summary: '一页包含可视化「支部委员会与党小组架构图」以及「标准细则 / 25 步蛇形可视化发展流程图」，支持交互编辑。',
+    badge: 'v0.2.9 升级',
+    summary:
+      '一页包含可视化「动态支部委员会与党小组架构图」以及「标准细则 / 25 步蛇形可视化发展流程图」，支持灵活增删岗位与编辑职责。',
     route: '/structure',
     routeLabel: '打开组织与流程',
     tourStepId: 'structure-tabs',
@@ -471,9 +514,14 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
     soft: 'rgba(124, 92, 214, 0.08)',
     features: [
       {
-        name: '支部委员会 & 党小组可视化脑图',
-        desc: '直观呈现支部书记、副书记、组织委员、宣传委员、纪检委员及自定义青年委员分工，下方独立分区管理各个党小组。',
-        howTo: '点击任意支委节点直接从正式党员中指派（实时同步回人员档案）；下方可新增/重命名党小组或调整成员所属小组。'
+        name: '动态支委脑图 & 自定义岗位职责（v0.2.9 升级）',
+        desc: '书记常驻，副书记及组织/宣传/纪检/青年等全部委员支持按需添加或删除（无副书记时自动直连）；点击任意卡片可统一指派任职人、修改岗位名与默认职责、清空或删除岗位。',
+        howTo: '点击「+ 添加委员」一键套用常用预设或自定义岗位；点击任意岗位卡片在详情弹窗中统一管理。'
+      },
+      {
+        name: '支部党小组（支持 0 组、撤回一步与取消编辑）',
+        desc: '党小组为可选配置，全部删空后保持未设立状态；开启「编辑模式」拖拽调整成员分组时支持多步「撤回」、一键「取消编辑」及「完成编辑」批量保存。',
+        howTo: '点击「新增党小组」按需建立分组，点「编辑模式」拖拽人员卡片后点击「完成编辑」统一保存。'
       },
       {
         name: '党员发展流程图（标准细则版 & 25 步可视化蛇形版）',
@@ -491,7 +539,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'knowledge',
-    no: '11',
+    no: '12',
     group: '组织与资料',
     title: '知识库 · 高清图解与笔记',
     badge: '内置百科',
@@ -530,7 +578,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'policy',
-    no: '12',
+    no: '13',
     group: '组织与资料',
     title: '政策文件与本单位归档',
     badge: '法规依据',
@@ -563,10 +611,10 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'docs',
-    no: '13',
+    no: '14',
     group: '组织与资料',
     title: '公文模板与国标 .docx 起草',
-    badge: 'v0.2.8 升级',
+    badge: '国标公文',
     summary:
       '内置 14 套高校党支部高频公文模板（覆盖组织建设换届、发展政审决议、三会一课等），支持占位符智能预填与一键导出符合 GB/T 9704-2012 的原生 Word (.docx) 公文。',
     route: '/library/docs',
@@ -605,7 +653,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'birthday',
-    no: '14',
+    no: '15',
     group: '组织与资料',
     title: '政治生日贺卡工作坊',
     badge: '仪式感',
@@ -639,7 +687,7 @@ export const USER_GUIDE_CHAPTERS: readonly GuideChapter[] = [
   },
   {
     id: 'settings',
-    no: '15',
+    no: '16',
     group: '系统与安全',
     title: '模块管理 · 脱敏隐私 · 换届交接',
     badge: '安全底座',

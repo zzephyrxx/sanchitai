@@ -1,11 +1,11 @@
 /**
- * 三尺台 v0.2.8 跨页深度「新手引导动画」引擎（基于 driver.js）
+ * 三尺台 v0.2.9 跨页核心「新手引导动画」引擎（基于 driver.js，精炼 25 步覆盖全部 16 模块）
  *
  * 性能与体验优化：
  * - 启动时后台静默预加载后续页面懒加载代码包（消除跨页首次跳转卡顿）
  * - 使用 rAF 即时检测元素挂载，去掉多余固定 sleep 延迟，仅对抽屉/弹窗滑入保留最短过渡等待
  * - 每步文案精炼为 1~2 句核心干货，聚焦真实功能与操作路径
- * - 支持自动展开侧栏子菜单、自动点开抽屉/S型时间线/座位图/规则工坊/微信接龙/25步流程图，退出时自动清理
+ * - 支持自动展开侧栏子菜单、自动点开抽屉/S型时间线/座位图/25步流程图，退出时自动清理
  */
 import { nextTick } from 'vue';
 import type { Router } from 'vue-router';
@@ -42,6 +42,7 @@ interface SpotlightStepDef {
 
 const ROUTE_TO_VIEW_KEY: Record<string, LastLevelRouteKey> = {
   '/calendar': 'calendar',
+  '/archive': 'archive',
   '/dashboard': 'dashboard',
   '/ledger/members': 'ledger_members',
   '/ledger/meetings': 'ledger_meetings',
@@ -161,7 +162,7 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
   const landingRoute = mods.calendar !== false ? '/calendar' : '/dashboard';
 
   const allSteps: SpotlightStepDef[] = [
-    // ==================== 一、侧栏与台历核心 ====================
+    // ==================== 一、侧栏、台历与档案柜（核心工作台） ====================
     {
       id: 'sider',
       route: landingRoute,
@@ -171,22 +172,10 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       settleMs: 120,
       selector: '[data-tour="sider-nav"]',
       title: '导航菜单',
-      description: '已展开「党务台账」与「资料与参考」全部入口；未启用的扩展模块会自动隐藏。',
+      description: '已展开「党务台账」与「党务资源」全部入口；不常用的功能模块可在左下角「模块管理」按需隐藏。',
       side: 'right',
       align: 'start',
-      accent: '#A81C24'
-    },
-    {
-      id: 'calendar-topbar',
-      route: '/calendar',
-      when: () => mods.calendar !== false,
-      beforeCommands: ['calendar:close-drawer'],
-      selector: '[data-tour="calendar-topbar"]',
-      title: '台历顶栏',
-      description: '切换<strong>日 / 周 / 月</strong>视图、查看今日与本周待办数，或点「新建事项」快速排期。',
-      side: 'bottom',
-      align: 'center',
-      accent: '#A81C24'
+      accent: '#BC0000'
     },
     {
       id: 'calendar-body',
@@ -194,50 +183,49 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       when: () => mods.calendar !== false,
       beforeCommands: ['calendar:close-drawer'],
       selector: '[data-tour="calendar-body"]',
-      title: '台历主网格',
-      description: '<strong>点空白格新建、拖卡片跨天改期</strong>、支持按周/月重复投影；删除带「撕纸」撤回防误删。',
+      title: '台历主工作台',
+      description:
+        '切换日/周/月视图，<strong>点空白格新建、拖卡片跨天改期</strong>，支持周期重复投影与「撕纸」撤回防误删。',
       side: 'top',
       align: 'center',
-      accent: '#A81C24'
-    },
-    {
-      id: 'calendar-drawer',
-      route: '/calendar',
-      when: () => mods.calendar !== false,
-      beforeCommands: ['calendar:open-first-event'],
-      settleMs: 220,
-      skipIfMissing: true,
-      selector: '[data-tour="cal-event-drawer"]',
-      title: '日程详情抽屉',
-      description: '点击任意日程滑出详情，一键标记<strong>进行中 / 已完成</strong>、编辑或删除。',
-      side: 'left',
-      align: 'start',
-      accent: '#A81C24'
+      accent: '#BC0000'
     },
     {
       id: 'calendar-sidebar',
       route: '/calendar',
       when: () => mods.calendar !== false,
       beforeCommands: ['calendar:close-drawer'],
-      settleMs: 140,
+      settleMs: 120,
       skipIfMissing: true,
       selector: '[data-tour="calendar-sidebar"]',
-      title: '今日日程栏（弹性自适应）',
-      description: '速览今日日程、近期提醒与分类图例；窗口较窄时自动收起，可从顶栏右侧抽屉图标随时展开。',
+      title: '今日日程与「本月必办」拖拽排期',
+      description:
+        '速览今日日程，并将下方<strong>「本月必办」</strong>（支委会、主题党日等）直接拖入日历快速排期并追踪月度进度。',
       side: 'left',
       align: 'start',
-      accent: '#A81C24'
+      accent: '#BC0000'
     },
-
-    // ==================== 二、顶栏与统计总览 ====================
+    {
+      id: 'archive-workspace',
+      route: '/archive',
+      when: () => mods.archive !== false,
+      beforeCommands: ['tour:cleanup'],
+      selector: '[data-tour="archive-workspace"]',
+      title: '档案柜 · 本地工作文件管理器',
+      description:
+        '按学期与月份本地留存公文、台账与活动资料；支持<strong>新建 Word / Excel / PPT / Markdown</strong>、拖拽调宽、文件夹置顶、快速预览及各模块一键归档。',
+      side: 'top',
+      align: 'center',
+      accent: '#0f766e'
+    },
     {
       id: 'header-tools',
       route: landingRoute,
       beforeCommands: ['calendar:close-drawer'],
       selector: '[data-tour="header-tools"]',
-      title: '全局工具与 ⌘K 速搜',
+      title: '全局工具与 ⌘K / Ctrl+K 速搜',
       description:
-        '按 <code>⌘K</code> / <code>Ctrl+K</code> 全局检索；支持支部身份、双皮肤、字号缩放与 PIN 锁屏，窄屏自动精简排布。',
+        '按 <code>⌘K</code> / <code>Ctrl+K</code> 全局跨模块检索；支持支部徽章、墨韵/电子纸双皮肤、界面密度、字号缩放与一键锁屏。',
       side: 'bottom',
       align: 'end',
       accent: '#2563eb'
@@ -246,25 +234,15 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       id: 'dashboard-grid',
       route: '/dashboard',
       selector: '[data-tour="dashboard-grid"]',
-      title: '统计总览与 6 项创意可视化',
+      title: '统计总览与自定义看板',
       description:
-        '汇总待办自动预警与基础指标，并新增<strong>健康五维雷达、积分仪表、志愿来源环、生命周期矩阵、谈话温度计与党小组同心环</strong>。',
+        '汇总待办预警与 6 项创意可视化图表；点右上角<strong>「自定义布局」</strong>可像手机桌面一样自由拖拽编排卡片。',
       side: 'top',
       align: 'center',
       accent: '#2563eb'
     },
-    {
-      id: 'dashboard-customize',
-      route: '/dashboard',
-      selector: '[data-tour="dashboard-customize"]',
-      title: '自定义看板布局',
-      description: '开启后可像手机桌面一样拖拽重排、增删统计卡片，随时恢复默认。',
-      side: 'left',
-      align: 'start',
-      accent: '#2563eb'
-    },
 
-    // ==================== 三、人员花名册 · 生命周期 · 座位图 ====================
+    // ==================== 二、人员、座位图与三会一课 ====================
     {
       id: 'members-lifecycle',
       route: '/ledger/members',
@@ -272,21 +250,9 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       selector: '[data-tour="members-lifecycle"]',
       title: '人员 5 态全生命周期',
       description:
-        '覆盖<strong>在册 / 转出中 / 转入待核查 / 流动党员 / 历史归档</strong>；转入支持多人核查矩阵与导核实函。',
+        '覆盖<strong>在册 / 转出中 / 转入待核查 / 流动党员 / 历史归档</strong>；支持批量转出、列设置扩展字段与防物理误删拦截。',
       side: 'bottom',
       align: 'start',
-      accent: '#dc2626'
-    },
-    {
-      id: 'members-actions',
-      route: '/ledger/members',
-      beforeCommands: ['members:reset'],
-      selector: '[data-tour="members-actions"]',
-      title: '批量转出、列设置与防误删',
-      description:
-        '支持毕业季批量转出、在「列设置」中增删自定义扩展字段及默认脱敏导出；凡有历史台账的成员拦截物理删除。',
-      side: 'bottom',
-      align: 'end',
       accent: '#dc2626'
     },
     {
@@ -296,8 +262,8 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       settleMs: 220,
       skipIfMissing: true,
       selector: '[data-tour="member-card-drawer"]',
-      title: '人员详情档案',
-      description: '一键发起「关系转出」或制「生日卡」；身份证默认脱敏（点眼睛临时看 15 秒），自动汇总志愿时长。',
+      title: '人员详情档案与隐私脱敏',
+      description: '一键发起「关系转出」或制「生日卡」；身份证默认脱敏（点眼睛临时明文 15 秒），自动汇总志愿时长。',
       side: 'left',
       align: 'start',
       accent: '#dc2626'
@@ -311,58 +277,34 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       selector: '[data-tour="members-seatmap-area"]',
       fallbackSelector: '[data-tour="members-view-tabs"]',
       title: '可视化座位图',
-      description: '内置 4 套布区预设，开「编排模式」支持拖拽换座、撤销与打印座次表，头像红点预警欠缴。',
+      description: '内置 4 套布区预设，开「编排模式」支持拖拽换座、撤销与打印座次表，头像红点实时预警党费欠缴。',
       side: 'top',
       align: 'center',
       accent: '#0f766e'
     },
-
-    // ==================== 四、三会一课 ====================
     {
       id: 'meetings-actions',
       route: '/ledger/meetings',
       when: () => mods.meetings !== false,
       beforeCommands: ['tour:cleanup'],
       selector: '[data-tour="meetings-actions"]',
-      title: '三会一课 · 一键排期',
-      description: '按规范一键生成整学期会议排期并同步台历；单月线下会议超 3 次自动减负提醒。',
+      title: '三会一课 · 排期、考勤与归档',
+      description:
+        '支持按学年/年度一键生成整学期排期并同步台历；可登记出勤纪要、导出或一键存入档案柜，单月线下超 3 次自动提醒。',
       side: 'bottom',
       align: 'end',
-      accent: '#2563eb'
-    },
-    {
-      id: 'meetings-toolbar',
-      route: '/ledger/meetings',
-      when: () => mods.meetings !== false,
-      selector: '[data-tour="meetings-toolbar"]',
-      title: '学年 / 年度周期统计',
-      description: '灵活切换学年学期或自然年度；点开会议可记录出勤与纪要，出勤直连党员积分草稿。',
-      side: 'bottom',
-      align: 'start',
       accent: '#2563eb'
     },
 
-    // ==================== 五、党员发展（深度 5 步演示） ====================
-    {
-      id: 'development-toolbar',
-      route: '/ledger/development',
-      when: () => mods.development !== false,
-      beforeCommands: ['dev:reset'],
-      selector: '[data-tour="development-toolbar"]',
-      title: '党员发展 · 搜索与折叠',
-      description: '按姓名、编号或待办节点秒搜，支持一键折叠/展开各阶段泳道。',
-      side: 'bottom',
-      align: 'end',
-      accent: '#d97706'
-    },
+    // ==================== 三、党员发展（核心 3 步） ====================
     {
       id: 'development-lanes',
       route: '/ledger/development',
       when: () => mods.development !== false,
       beforeCommands: ['dev:reset'],
       selector: '[data-tour="development-lanes"]',
-      title: '五阶段泳道与拖拽流转',
-      description: '按 25 步细则分五列展示；拖拽卡片跨阶段流转受二次确认保护，备齐自动亮绿标识。',
+      title: '党员发展 · 五阶段泳道',
+      description: '按 25 步细则分五列展示，支持顶部快搜与泳道折叠；拖拽卡片跨阶段流转受二次确认保护。',
       side: 'top',
       align: 'center',
       accent: '#d97706'
@@ -383,20 +325,6 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       accent: '#d97706'
     },
     {
-      id: 'development-detail-timeline-btn',
-      route: '/ledger/development',
-      when: () => mods.development !== false,
-      beforeCommands: ['dev:open-first-drawer'],
-      settleMs: 120,
-      skipIfMissing: true,
-      selector: '[data-tour="dev-detail-header"]',
-      title: '打开 S 型发展时间线',
-      description: '点此即可全景查看该同志从申请到转正的全链路里程碑。下一步自动为你打开。',
-      side: 'left',
-      align: 'start',
-      accent: '#A81C24'
-    },
-    {
       id: 'development-timeline-modal',
       route: '/ledger/development',
       when: () => mods.development !== false,
@@ -405,36 +333,25 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       skipIfMissing: true,
       selector: '[data-tour="dev-timeline-body"]',
       fallbackSelector: '[data-tour="dev-timeline-header"]',
-      title: 'S 型发展时间线（12 / 25 步双视图）',
+      title: 'S 型发展时间线（12 / 25 步）',
       description:
-        '绿实线为已归档流向，支持<strong>精简 12 步 / 完整 25 步</strong>切换，点击任意圆点可直接改状态与归档日期。',
+        '全景展示从申请到转正的全链路里程碑，支持<strong>精简 12 步 / 完整 25 步</strong>切换，点圆点即可改归档状态与日期。',
       side: 'top',
       align: 'center',
       accent: '#16a34a'
     },
 
-    // ==================== 六、党费收缴与谈心谈话 ====================
-    {
-      id: 'fees-actions',
-      route: '/ledger/fees',
-      when: () => mods.fees !== false,
-      beforeCommands: ['tour:cleanup'],
-      selector: '[data-tour="fees-actions"]',
-      title: '党费收缴 · 批量操作',
-      description: '月初点「生成本月名单」自动排除归档人员；支持批量标记已缴与导出逐月矩阵。',
-      side: 'bottom',
-      align: 'end',
-      accent: '#16a34a'
-    },
+    // ==================== 四、党费、谈话、积分与志愿 ====================
     {
       id: 'fees-matrix',
       route: '/ledger/fees',
       when: () => mods.fees !== false,
+      beforeCommands: ['tour:cleanup'],
       selector: '[data-tour="fees-matrix"]',
       fallbackSelector: '[data-tour="fees-summary"]',
-      title: '党费人×月一击矩阵',
+      title: '党费收缴 · 人×月一击矩阵',
       description:
-        '<strong>单击格子循环切「已缴 / 欠缴 / 减免」</strong>，点月份列头全月已缴；支持学生与在职自定义标准。',
+        '月初一键生成应缴名单；<strong>单击格子循环切「已缴 / 欠缴 / 减免」</strong>，支持在职自定义标准与一键归档导出。',
       side: 'top',
       align: 'center',
       accent: '#16a34a'
@@ -450,8 +367,6 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       align: 'center',
       accent: '#0f766e'
     },
-
-    // ==================== 七、党员积分管理 ====================
     {
       id: 'points-actions',
       route: '/ledger/points',
@@ -460,53 +375,26 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       selector: '[data-tour="points-actions"]',
       title: '党员积分 · 60+40 与草稿同步',
       description:
-        '采用高校 60+40 分桶制；点「一键同步草稿」自动抓取考勤、党费与志愿时长待核实入账，支持细则微调与脱敏导出。',
+        '采用高校 60+40 分桶制；点「一键同步草稿」自动抓取考勤、党费与志愿时长待核实入账，支持细则微调与脱敏归档。',
       side: 'bottom',
       align: 'end',
       accent: '#d97706'
     },
-    {
-      id: 'points-kpi',
-      route: '/ledger/points',
-      when: () => mods.points !== false,
-      selector: '[data-tour="points-kpi"]',
-      title: '预警快筛与积分构成进度条',
-      description: '一键筛出低于 60 分预警或待核实条目；列表与抽屉均展示彩色分段构成进度条，操作列支持独立弹窗快录。',
-      side: 'bottom',
-      align: 'start',
-      accent: '#d97706'
-    },
-
-    // ==================== 八、志愿时长台账 ====================
     {
       id: 'volunteer-kpi',
       route: '/ledger/volunteer',
       beforeCommands: ['volunteer:reset'],
       when: () => mods.volunteer !== false,
       selector: '[data-tour="volunteer-kpi"]',
-      title: '志愿时长 · 双视角汇总',
-      description: '统计累计时长、场次与人次；支持「按活动 ⇄ 按成员」双视角、考核折算及双表 Excel 公示。',
+      title: '志愿时长 · 微信接龙智能识人',
+      description:
+        '支持「按活动 ⇄ 按成员」双视角统计、粘贴微信群接龙一键匹配花名册算时长，以及双表 Excel 公示与一键归档。',
       side: 'bottom',
       align: 'start',
       accent: '#16a34a'
     },
-    {
-      id: 'volunteer-wechat',
-      route: '/ledger/volunteer',
-      beforeCommands: ['volunteer:open-drawer', 'volunteer:open-wechat'],
-      settleMs: 220,
-      skipIfMissing: true,
-      when: () => mods.volunteer !== false,
-      selector: '[data-tour="volunteer-wechat-box"]',
-      title: '微信群接龙一键识人',
-      description:
-        '直接粘贴群接龙（如 <code>1. 张明远 2h（引导）</code>）自动匹配花名册、算时长与岗位；也支持从台历引入。',
-      side: 'left',
-      align: 'start',
-      accent: '#16a34a'
-    },
 
-    // ==================== 九、组织架构、25 步程序图与资料工具 ====================
+    // ==================== 五、组织与流程、党务资源 ====================
     {
       id: 'structure-tabs',
       route: '/structure',
@@ -514,8 +402,9 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       beforeCommands: ['tour:cleanup', 'structure:show-org'],
       settleMs: 100,
       selector: '[data-tour="structure-tabs"]',
-      title: '组织架构脑图',
-      description: '点支委节点直接指派正式党员或增设青年委员（同步人员档案），下方分区管理党小组。',
+      title: '组织架构动态支委与党小组',
+      description:
+        '点「+ 添加委员」按需增设岗位，点任意岗位卡统一配置任职人与默认职责；下方党小组支持 0 组及编辑模式撤回/取消。',
       side: 'bottom',
       align: 'start',
       accent: '#7c5cd6'
@@ -552,19 +441,19 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       when: () => mods.policy !== false,
       selector: '[data-tour="policy-header"]',
       title: '政策文件与本单位归档',
-      description: '内置高频条例要点卡（顶部党建红胶囊纯净阅读弹窗）；切至「本单位归档」可本地留档 PDF / Word / 图片。',
+      description: '内置高频条例要点卡纯净阅读弹窗；切至「本单位归档」可本地留档 PDF / Word / 图片红头文件。',
       side: 'bottom',
       align: 'start',
-      accent: '#A81C24'
+      accent: '#BC0000'
     },
     {
       id: 'docs-templates',
       route: '/library/docs',
       when: () => mods.docs !== false,
       selector: '[data-tour="docs-templates"]',
-      title: '14 套党支部公文模板 · 国标 .docx',
+      title: '14 套公文模板 · 国标 .docx',
       description:
-        '覆盖组织建设换届、发展政审决议、三会一课等 14 套高频模板，支持一键导出符合 <strong>GB/T 9704</strong> 标准的原生 <code>.docx</code>。',
+        '覆盖换届、发展、会议等 14 套高频模板，支持一键导出符合 <strong>GB/T 9704</strong> 的原生 <code>.docx</code> 并直接存入档案柜。',
       side: 'top',
       align: 'center',
       accent: '#2563eb'
@@ -575,46 +464,24 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       when: () => mods.birthday !== false,
       selector: '[data-tour="birthday-studio"]',
       title: '政治生日贺卡工作坊',
-      description: '6 套中式党建模板，从花名册快选党员或一键筛出<strong>近 30 / 60 天生日名单</strong>批量制卡。',
+      description:
+        '6 套中式党建模板，从花名册快选或一键筛出<strong>近 30 / 60 天生日名单</strong>批量制卡、A4 拼版与归档。',
       side: 'right',
       align: 'start',
-      accent: '#A81C24'
-    },
-    {
-      id: 'birthday-preview',
-      route: '/library/birthday',
-      when: () => mods.birthday !== false,
-      selector: '[data-tour="birthday-preview"]',
-      title: '实时预览与 A4 拼版',
-      description: '实时预览封面、内页与 A4 对折拼版，支持单人高清导出或整批打包 ZIP 下载。',
-      side: 'left',
-      align: 'center',
-      accent: '#A81C24'
+      accent: '#BC0000'
     },
 
-    // ==================== 十、设置、模块管理与左下角指南收尾 ====================
+    // ==================== 六、安全底座、模块管理与指南收尾 ====================
     {
       id: 'settings-backup',
       route: '/settings',
       beforeCommands: ['tour:cleanup'],
       selector: '[data-tour="settings-backup"]',
-      title: '10+10 快照与换届交接',
+      title: '10+10 快照、换届交接与存储路径',
       description: '纯本地离线零上报，内置 20 份环形快照防误删，换届用 <code>.sctpack</code> 按模块加密一键移交。',
       side: 'top',
       align: 'start',
       accent: '#1e6b4b'
-    },
-    {
-      id: 'settings-workshop',
-      expandSider: true,
-      beforeCommands: ['tour:cleanup'],
-      settleMs: 120,
-      selector: '[data-tour="module-manager"]',
-      title: '左下角「模块管理」',
-      description: '随时自由开关左侧菜单栏中的台账、资料库与座位图模块（关闭仅隐藏入口，历史数据安全保留）。',
-      side: 'right',
-      align: 'end',
-      accent: '#7c5cd6'
     },
     {
       id: 'guide-entry',
@@ -622,11 +489,11 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       beforeCommands: ['tour:cleanup'],
       settleMs: 120,
       selector: '[data-tour="guide-entry"]',
-      title: '左下角「使用指南」',
-      description: '引导完成！日后随时点此查阅 15 模块完整手册、重放新手引导动画或重新运行初始化设置。',
+      title: '左下角「模块管理」与「使用指南」',
+      description: '引导完成！日后随时点左下角自由开关菜单模块、查阅 16 模块完整手册或重放本引导动画。',
       side: 'right',
       align: 'end',
-      accent: '#A81C24'
+      accent: '#BC0000'
     }
   ];
 

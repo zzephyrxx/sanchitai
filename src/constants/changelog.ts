@@ -30,6 +30,80 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_HISTORY: ChangelogRelease[] = [
   {
+    version: 'v0.2.9',
+    date: '2026-12-02',
+    sections: [
+      {
+        icon: 'lucide:sparkles',
+        titleZh: '新增功能',
+        titleEn: 'New Features',
+        items: [
+          {
+            icon: 'lucide:folder-tree',
+            titleZh: '本地工作「档案柜」',
+            titleEn: 'Local Archive Cabinet',
+            zh: '新增类似系统文件管理器的「档案柜」，支持按学期与月份归档留存公文、台账和活动资料，可自定义本地目录与模板',
+            en: 'Added a Finder/Explorer-style Archive Cabinet to organize documents, ledgers, and activity files locally by semester and month',
+            detailZh:
+              '支持左右分栏拖拽调宽、文件夹置顶、列表/网格切换、隐藏文件显隐、安全回收站与快速预览（PDF/图片大图预览、Markdown/文本在线编辑），并可直接新建 Word、Excel、PPT、Markdown 等常见文件；材料库、三会一课、党费、花名册等页面导出时均可一键存入档案柜。',
+            detailEn:
+              'Supports resizable sidebars, folder pinning, list/grid views, safe recycle bin, inline preview/editing, offline creation of Word/Excel/PPT/Markdown files, and one-click archiving from business modules.'
+          },
+          {
+            icon: 'lucide:list-checks',
+            titleZh: '台历「本月必办」拖拽排期',
+            titleEn: 'Monthly Must-Do Drag Scheduling',
+            zh: '台历右侧栏新增「本月必办」周期清单，可将支委会、主题党日等固定工作直接拖入日历快速排期并追踪进度',
+            en: 'Added a Monthly Must-Do checklist in the calendar sidebar to drag routine branch tasks straight onto dates and track monthly progress',
+            detailZh:
+              '支持自定义支部专属必办模板与频次目标，自动按当前月份统计完成进度；适当收束「今日日程」高度，确保右侧清单与日程同屏清晰可见。',
+            detailEn:
+              'Supports custom routine templates with target counts and automatic monthly progress tracking alongside a compact Today list.'
+          },
+          {
+            icon: 'lucide:network',
+            titleZh: '组织架构动态委员与职责编辑',
+            titleEn: 'Flexible Committee Roles & Duties',
+            zh: '支委会岗位支持按需自由增删委员并自定义修改默认岗位职责，架构图卡片更加精简聚焦',
+            en: 'Add or remove optional committee seats freely and customize default role duties from a unified role detail modal',
+            detailZh:
+              '点击任意岗位卡片即可在一个弹窗内完成指派/更换任职党员、编辑岗位名称与职责说明、清空任职或删除非必设委员；无副书记时连线自动由书记直连各委员。',
+            detailEn:
+              'Click any role card to manage occupant assignment, role title, duties, clearing, or removal in one clean modal.'
+          }
+        ]
+      },
+      {
+        icon: 'lucide:sliders-horizontal',
+        titleZh: '体验优化与修复',
+        titleEn: 'Improvements & Fixes',
+        items: [
+          {
+            icon: 'lucide:users-round',
+            titleZh: '党小组编辑增强与异常修复',
+            titleEn: 'Party Groups Editing & Fix',
+            zh: '党小组编辑模式新增「撤回一步」与「取消编辑」，修复全部删除党小组后异常恢复默认分组的问题',
+            en: 'Added step-by-step undo and cancel to Party Groups edit mode, and fixed deleted groups respawning defaults'
+          },
+          {
+            icon: 'lucide:palette',
+            titleZh: '党建红默认主色与主题适配',
+            titleEn: 'Default Theme Red & Visual Polish',
+            zh: '全局默认主色统一升级为党建红（#BC0000），修复主题配置重置主色未清除自定义色的问题，并完善界面密度与右键菜单交互',
+            en: 'Unified default primary color to Party Red (#BC0000), fixed theme color reset, and refined density scaling and context menus'
+          },
+          {
+            icon: 'lucide:blocks',
+            titleZh: '模块管理与使用引导同步',
+            titleEn: 'Module Manager & Tour Refresh',
+            zh: '统一模块管理与侧边栏的模块名称，同步补充档案柜使用指南并将跨页新手引导动画精简至更紧凑的核心流程',
+            en: 'Aligned Module Manager labels with the sidebar, updated the User Guide for Archive Cabinet, and streamlined the interactive tour'
+          }
+        ]
+      }
+    ]
+  },
+  {
     version: 'v0.2.8',
     date: '2026-11-26',
     sections: [
