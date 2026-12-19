@@ -14,6 +14,7 @@ import { MEMBER_TYPE_COLORS, MEMBER_TYPE_ORDER } from '@/constants/sanchitai';
 import { isMemberActive } from '@/constants/workspace-presets';
 import { onTourCommand } from '@/utils/onboarding-bus';
 import { printHtml } from '@/utils/print';
+import { notifyExportSaved } from '@/utils/save-file';
 import {
   buildVolunteerPrintHtml,
   computeVolunteerSummaries,
@@ -221,10 +222,10 @@ async function handleExportExcel(privacyMode: Sct.ExportPrivacyMode, target: 'ex
       includeConversion: conversionEnabled.value,
       target
     });
-    if (res === 'saved') {
+    if (res.status === 'saved') {
       exportModalShow.value = false;
       if (target === 'external') {
-        window.$message?.success('《志愿时长公示表》双 Sheet Excel 已导出');
+        notifyExportSaved(res, '《志愿时长公示表》双 Sheet Excel 已导出');
       }
     }
   } catch (err) {

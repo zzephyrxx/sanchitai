@@ -1,8 +1,8 @@
 /* ============================================================
  * export.ts — 高清导出 / A4 对折拼版 / 打印 / 批量 ZIP（纯前端，无依赖）
  * ============================================================ */
-import { saveAs } from 'file-saver';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { saveFileWithPicker, saveFilesToDirectory } from '@/utils/save-file';
+import type { SaveFileResult } from '@/utils/save-file';
 import { H, W, paint, toBlob } from './render';
 import type { PageKind } from './render';
 import { partyAge } from './templates';
@@ -26,12 +26,8 @@ function safeName(s?: string): string {
     .slice(0, 40);
 }
 
-export async function saveBlob(blob: Blob, filename: string, direct = false): Promise<void> {
-  if (direct) {
-    saveAs(blob, filename);
-    return;
-  }
-  await saveFileWithPicker(blob, { suggestedName: filename });
+export async function saveBlob(blob: Blob, filename: string): Promise<SaveFileResult> {
+  return saveFileWithPicker(blob, { suggestedName: filename });
 }
 
 /** 渲染单页高清 Blob 与推荐文件名（供导出或存入档案柜共用） */
@@ -49,15 +45,35 @@ export async function renderPageBlob(
   return { blob, filename: `${safeName(S.name)}_政治生日卡_${pageName}.${ext}` };
 }
 
-/** 单页高清导出 */
+/** 单页高清导出（先选择保存位置，再渲染并写入） */
 export async function downloadPage(
   kind: PageKind,
   S: PbcState,
-  opt: { scale?: number; type?: string; quality?: number; direct?: boolean } = {}
-): Promise<Blob> {
-  const { blob, filename } = await renderPageBlob(kind, S, opt);
-  await saveBlob(blob, filename, opt.direct);
-  return blob;
+  opt: { scale?: number; type?: string; quality?: number } = {}
+): Promise<SaveFileResult> {
+  const scale = opt.scale || 2;
+  const type = opt.type || 'image/png';
+  const quality = opt.quality === undefined ? 0.94 : opt.quality;
+  const ext = type === 'image/jpeg' ? 'jpg' : 'png';
+  const pageName = kind === 'cover' ? '封面' : '内页';
+  const filename = `${safeName(S.name)}_政治生日卡_${pageName}.${ext}`;
+  return saveFileWithPicker(() => toBlob(kind, S, scale, type, quality), { suggestedName: filename });
+}
+
+/** 同时导出封面与内页到同一个用户选择的文件夹 */
+export async function downloadBothPages(
+  S: PbcState,
+  opt: { scale?: number; type?: string; quality?: number } = {}
+): Promise<SaveFileResult> {
+  return saveFilesToDirectory(
+    async writeFile => {
+      const [cover, inner] = await Promise.all([renderPageBlob('cover', S, opt), renderPageBlob('inner', S, opt)]);
+      await writeFile(cover.filename, cover.blob);
+      await writeFile(inner.filename, inner.blob);
+      return 2;
+    },
+    { prompt: '选择封面与内页保存文件夹', expectedCount: 2 }
+  );
 }
 
 /** A4 对折拼版：side = 'front' 正面（封面展开） / 'back' 背面（内页展开） */
@@ -128,18 +144,22 @@ export function sheetCanvas(side: 'front' | 'back', S: PbcState, opt: { margin?:
   return c;
 }
 
-export function downloadSheet(side: 'front' | 'back', S: PbcState): Promise<Blob> {
-  const c = sheetCanvas(side, S);
-  return new Promise((resolve, reject) => {
-    c.toBlob(b => {
-      if (!b) {
-        reject(new Error('导出拼版失败'));
-        return;
-      }
-      const sideLabel = side === 'front' ? '正面' : '背面';
-      void saveBlob(b, `${safeName(S.name)}_A4拼版_${sideLabel}.png`).then(() => resolve(b), reject);
-    }, 'image/png');
-  });
+export async function downloadSheet(side: 'front' | 'back', S: PbcState): Promise<SaveFileResult> {
+  const sideLabel = side === 'front' ? '正面' : '背面';
+  return saveFileWithPicker(
+    () =>
+      new Promise<Blob>((resolve, reject) => {
+        const c = sheetCanvas(side, S);
+        c.toBlob(b => {
+          if (!b) {
+            reject(new Error('导出拼版失败'));
+            return;
+          }
+          resolve(b);
+        }, 'image/png');
+      }),
+    { suggestedName: `${safeName(S.name)}_A4拼版_${sideLabel}.png` }
+  );
 }
 
 /** 打印：使用 Blob URL 打开新窗口放两页 A4 横向，自动调起打印 */
@@ -282,77 +302,100 @@ async function blobBytes(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(buf);
 }
 
-/** 批量导出 ZIP */
+/** 批量导出 ZIP（先选择保存位置，确认后再逐人渲染并打包写入） */
 export async function batchExportZip(
   rows: PbcRosterRow[],
   base: PbcState,
   opt: { scale?: number } = {},
   onProgress?: (index: number, total: number, row: PbcRosterRow | null) => void
-): Promise<number> {
+): Promise<SaveFileResult> {
   const scale = opt.scale || 2;
-  const files: Array<{ name: string; data: Uint8Array }> = [];
-  const csv: string[] = ['姓名,入党日期,党龄,寄语,支部名称'];
+  const suggestedName = `政治生日贺卡_${rows.length}人_${new Date().toISOString().slice(0, 10)}.zip`;
 
-  for (let idx = 0; idx < rows.length; idx += 1) {
-    const row = rows[idx];
-    if (onProgress) onProgress(idx, rows.length, row);
-    const S: PbcState = {
-      ...base,
-      name: row.name || base.name,
-      joinDate: row.joinDate || base.joinDate,
-      branch: row.branch || base.branch,
-      wishes: row.wishes || base.wishes,
-      signDate: row.signDate || base.signDate,
-      partyAgeMode: row.partyAge ? 'manual' : base.partyAgeMode,
-      partyAge: row.partyAge || base.partyAge
-    };
-    const prefix = `${String(idx + 1).padStart(2, '0')}_${safeName(S.name)}`;
-    csv.push(
-      [
-        S.name,
-        S.joinDate,
-        partyAge(S),
-        `"${String(S.wishes || '').replace(/"/g, '""')}"`,
-        `"${String(S.branch || '').replace(/"/g, '""')}"`
-      ].join(',')
-    );
-    const [coverBlob, innerBlob] = await Promise.all([
-      toBlob('cover', S, scale, 'image/png'),
-      toBlob('inner', S, scale, 'image/png')
-    ]);
-    const [coverBytes, innerBytes] = await Promise.all([blobBytes(coverBlob), blobBytes(innerBlob)]);
-    files.push({ name: `${prefix}_封面.png`, data: coverBytes });
-    files.push({ name: `${prefix}_内页.png`, data: innerBytes });
-  }
+  return saveFileWithPicker(
+    async () => {
+      const files: Array<{ name: string; data: Uint8Array }> = [];
+      const csv: string[] = ['姓名,入党日期,党龄,寄语,支部名称'];
 
-  files.push({ name: '名单.csv', data: new TextEncoder().encode(`\uFEFF${csv.join('\r\n')}`) });
-  const zip = makeZip(files);
-  await saveBlob(zip, `政治生日贺卡_${rows.length}人_${new Date().toISOString().slice(0, 10)}.zip`);
-  if (onProgress) onProgress(rows.length, rows.length, null);
-  return files.length;
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        if (onProgress) onProgress(idx, rows.length, row);
+        const S: PbcState = {
+          ...base,
+          name: row.name || base.name,
+          joinDate: row.joinDate || base.joinDate,
+          branch: row.branch || base.branch,
+          wishes: row.wishes || base.wishes,
+          signDate: row.signDate || base.signDate,
+          partyAgeMode: row.partyAge ? 'manual' : base.partyAgeMode,
+          partyAge: row.partyAge || base.partyAge
+        };
+        const prefix = `${String(idx + 1).padStart(2, '0')}_${safeName(S.name)}`;
+        csv.push(
+          [
+            S.name,
+            S.joinDate,
+            partyAge(S),
+            `"${String(S.wishes || '').replace(/"/g, '""')}"`,
+            `"${String(S.branch || '').replace(/"/g, '""')}"`
+          ].join(',')
+        );
+        const [coverBlob, innerBlob] = await Promise.all([
+          toBlob('cover', S, scale, 'image/png'),
+          toBlob('inner', S, scale, 'image/png')
+        ]);
+        const [coverBytes, innerBytes] = await Promise.all([blobBytes(coverBlob), blobBytes(innerBlob)]);
+        files.push({ name: `${prefix}_封面.png`, data: coverBytes });
+        files.push({ name: `${prefix}_内页.png`, data: innerBytes });
+      }
+
+      files.push({ name: '名单.csv', data: new TextEncoder().encode(`\uFEFF${csv.join('\r\n')}`) });
+      if (onProgress) onProgress(rows.length, rows.length, null);
+      return makeZip(files);
+    },
+    { suggestedName, types: [{ description: 'ZIP 压缩包', mime: 'application/zip', extensions: ['.zip'] }] }
+  );
 }
 
-/** 逐张下载（不打包） */
+/** 批量逐张导出到用户选择的同一个文件夹 */
 export async function batchSequential(
   rows: PbcRosterRow[],
   base: PbcState,
   opt: { scale?: number; type?: string } = {},
   onProgress?: (index: number, total: number, row: PbcRosterRow | null) => void
-): Promise<void> {
-  for (let idx = 0; idx < rows.length; idx += 1) {
-    const row = rows[idx];
-    if (onProgress) onProgress(idx, rows.length, row);
-    const S: PbcState = {
-      ...base,
-      name: row.name.trim() || base.name,
-      joinDate: row.joinDate.trim() || base.joinDate,
-      wishes: row.wishes.trim() || base.wishes,
-      branch: row.branch.trim() || base.branch,
-      signDate: row.signDate.trim() || base.signDate,
-      partyAge: row.partyAge.trim() || base.partyAge,
-      partyAgeMode: row.partyAge.trim() ? 'manual' : base.partyAgeMode
-    };
-    await downloadPage('cover', S, { ...opt, direct: true });
-    await downloadPage('inner', S, { ...opt, direct: true });
-  }
+): Promise<SaveFileResult> {
+  const scale = opt.scale || 2;
+  const type = opt.type || 'image/png';
+  const ext = type === 'image/jpeg' ? 'jpg' : 'png';
+
+  return saveFilesToDirectory(
+    async writeFile => {
+      let totalFiles = 0;
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const row = rows[idx];
+        if (onProgress) onProgress(idx, rows.length, row);
+        const S: PbcState = {
+          ...base,
+          name: row.name.trim() || base.name,
+          joinDate: row.joinDate.trim() || base.joinDate,
+          wishes: row.wishes.trim() || base.wishes,
+          branch: row.branch.trim() || base.branch,
+          signDate: row.signDate.trim() || base.signDate,
+          partyAge: row.partyAge.trim() || base.partyAge,
+          partyAgeMode: row.partyAge.trim() ? 'manual' : base.partyAgeMode
+        };
+        const prefix = `${String(idx + 1).padStart(2, '0')}_${safeName(S.name)}`;
+        const [coverBlob, innerBlob] = await Promise.all([
+          toBlob('cover', S, scale, type),
+          toBlob('inner', S, scale, type)
+        ]);
+        await writeFile(`${prefix}_政治生日卡_封面.${ext}`, coverBlob);
+        await writeFile(`${prefix}_政治生日卡_内页.${ext}`, innerBlob);
+        totalFiles += 2;
+      }
+      if (onProgress) onProgress(rows.length, rows.length, null);
+      return totalFiles;
+    },
+    { prompt: `选择保存 ${rows.length} 位同志贺卡的文件夹`, expectedCount: rows.length * 2 }
+  );
 }

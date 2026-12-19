@@ -3,7 +3,8 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
 import { FEE_STANDARD, MEMBER_TYPE_COLORS } from '@/constants/sanchitai';
 import { promptSaveToArchive } from '@/utils/archive-bus';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { animateNumericSnap, applyElasticBounds, clampBounds, isOutOfBounds } from '@/utils/elastic-resize';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { useThemeStore } from '@/store/modules/theme';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -84,14 +85,28 @@ const tableScaleBoost = computed(() => {
 const FEE_LAYOUT_KEY = 'sct:table-layout:fees:v1';
 const defaultFeeColOrder = computed(() => ['name', 'standard', ...months.value]);
 
+function minFeeColWidth(colKey: string): number {
+  if (colKey === 'name') return 110;
+  if (colKey === 'standard') return 116;
+  return 86;
+}
+
 function loadFeeLayout(): { order: string[]; widths: Record<string, number> } {
   try {
     const raw = localStorage.getItem(FEE_LAYOUT_KEY);
     if (!raw) return { order: [], widths: {} };
     const parsed = JSON.parse(raw) as { order?: string[]; widths?: Record<string, number> };
+    const widths: Record<string, number> = {};
+    if (parsed.widths && typeof parsed.widths === 'object') {
+      Object.entries(parsed.widths).forEach(([k, v]) => {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          widths[k] = clampBounds(v, minFeeColWidth(k), 520);
+        }
+      });
+    }
     return {
       order: Array.isArray(parsed.order) ? parsed.order : [],
-      widths: parsed.widths && typeof parsed.widths === 'object' ? parsed.widths : {}
+      widths
     };
   } catch {
     return { order: [], widths: {} };
@@ -118,19 +133,33 @@ const hasCustomFeeLayout = computed(() => {
   return orderedFeeCols.value.some((k, idx) => k !== defaultFeeColOrder.value[idx]);
 });
 
-watch(
-  [feeColOrder, feeColWidths],
-  () => {
-    try {
-      localStorage.setItem(FEE_LAYOUT_KEY, JSON.stringify({ order: orderedFeeCols.value, widths: feeColWidths.value }));
-    } catch {
-      /* ignore */
-    }
-  },
-  { deep: true }
-);
+function persistFeeLayout() {
+  try {
+    localStorage.setItem(FEE_LAYOUT_KEY, JSON.stringify({ order: orderedFeeCols.value, widths: feeColWidths.value }));
+  } catch {
+    /* ignore */
+  }
+}
+
+let feeResizeCleanup: ((commit?: boolean) => void) | null = null;
+let feeSnapCancel: (() => void) | null = null;
+let feePendingSnapCommit: (() => void) | null = null;
+
+function settleFeePendingSnap(commit: boolean) {
+  if (feeSnapCancel) {
+    feeSnapCancel();
+    feeSnapCancel = null;
+  }
+  const commitFn = feePendingSnapCommit;
+  feePendingSnapCommit = null;
+  if (commit && commitFn) {
+    commitFn();
+  }
+}
 
 function resetFeeLayout() {
+  if (feeResizeCleanup) feeResizeCleanup(false);
+  settleFeePendingSnap(false);
   feeColOrder.value = [];
   feeColWidths.value = {};
   try {
@@ -153,15 +182,17 @@ function feeColStyle(colKey: string) {
   return { width: `${w}px`, minWidth: `${w}px` };
 }
 
-let feeResizeCleanup: (() => void) | null = null;
 function startFeeColResize(e: MouseEvent, colKey: string) {
+  if (e.button !== 0) return;
   e.stopPropagation();
   e.preventDefault();
-  if (feeResizeCleanup) feeResizeCleanup();
+  if (feeResizeCleanup) feeResizeCleanup(true);
+  settleFeePendingSnap(true);
 
+  const minW = minFeeColWidth(colKey);
   const thEl = (e.currentTarget as HTMLElement | null)?.closest('th');
   const measured = thEl ? Math.round(thEl.getBoundingClientRect().width) : defaultFeeColWidth(colKey);
-  const startW = Math.max(80, feeColWidths.value[colKey] ?? measured);
+  const startW = Math.max(minW, feeColWidths.value[colKey] ?? measured);
   const startX = e.clientX;
   feeResizingCol.value = colKey;
   feeColWidths.value = { ...feeColWidths.value, [colKey]: startW };
@@ -172,25 +203,60 @@ function startFeeColResize(e: MouseEvent, colKey: string) {
   document.body.style.userSelect = 'none';
 
   const onMove = (ev: MouseEvent) => {
-    const nextW = Math.max(80, Math.min(520, Math.round(startW + (ev.clientX - startX))));
+    const nextW = applyElasticBounds(startW + (ev.clientX - startX), minW, 520, 22);
     feeColWidths.value = { ...feeColWidths.value, [colKey]: nextW };
   };
-  const onUp = () => cleanup();
-  const cleanup = () => {
+  let onUpRef: () => void = () => {};
+  const cleanup = (commit = false) => {
     window.removeEventListener('mousemove', onMove);
-    window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('mouseup', onUpRef);
+    window.removeEventListener('blur', onUpRef);
     document.body.style.cursor = prevCursor;
     document.body.style.userSelect = prevSelect;
     feeResizingCol.value = null;
     feeResizeCleanup = null;
+    if (commit) {
+      const clampedW = clampBounds(feeColWidths.value[colKey] ?? startW, minW, 520);
+      feeColWidths.value = { ...feeColWidths.value, [colKey]: clampedW };
+      persistFeeLayout();
+    }
   };
+  const onUp = () => {
+    const curW = feeColWidths.value[colKey] ?? startW;
+    cleanup(false);
+    if (isOutOfBounds(curW, minW, 520)) {
+      const targetW = clampBounds(curW, minW, 520);
+      feePendingSnapCommit = () => {
+        feeColWidths.value = { ...feeColWidths.value, [colKey]: targetW };
+        persistFeeLayout();
+      };
+      feeSnapCancel = animateNumericSnap(
+        curW,
+        targetW,
+        val => {
+          feeColWidths.value = { ...feeColWidths.value, [colKey]: val };
+        },
+        () => {
+          feeSnapCancel = null;
+          feePendingSnapCommit = null;
+          feeColWidths.value = { ...feeColWidths.value, [colKey]: targetW };
+          persistFeeLayout();
+        }
+      );
+    } else {
+      persistFeeLayout();
+    }
+  };
+  onUpRef = onUp;
   feeResizeCleanup = cleanup;
   window.addEventListener('mousemove', onMove);
   window.addEventListener('mouseup', onUp);
+  window.addEventListener('blur', onUp);
 }
 
 onUnmounted(() => {
-  if (feeResizeCleanup) feeResizeCleanup();
+  if (feeResizeCleanup) feeResizeCleanup(true);
+  settleFeePendingSnap(true);
 });
 
 function onFeeColDragStart(e: DragEvent, colKey: string) {
@@ -216,6 +282,7 @@ function onFeeColDrop(e: DragEvent, targetKey: string) {
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
       feeColOrder.value = next;
+      persistFeeLayout();
     }
   }
   feeDraggingCol.value = null;
@@ -595,12 +662,16 @@ function buildMatrixCsvBlob(): Blob {
 }
 
 async function exportMatrix() {
-  const res = await saveFileWithPicker(buildMatrixCsvBlob(), {
-    suggestedName: `党费收缴台账_${currentMonth}.csv`,
-    types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
-  });
-  if (res.status === 'saved') {
-    window.$message?.success('已导出（Excel/Word 可直接打开）');
+  try {
+    const res = await saveFileWithPicker(() => buildMatrixCsvBlob(), {
+      suggestedName: `党费收缴台账_${currentMonth}.csv`,
+      types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
+    });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, '党费收缴台账已导出', 'Excel / Word 可直接打开');
+    }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
   }
 }
 

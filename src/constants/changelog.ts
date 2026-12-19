@@ -1,3 +1,5 @@
+import { ref } from 'vue';
+
 /**
  * 应用版本与面向用户的精简更新日志（供右上角「更新内容」小弹窗支持左右翻阅历史版本）
  */
@@ -29,6 +31,66 @@ export interface ChangelogRelease {
 }
 
 export const CHANGELOG_HISTORY: ChangelogRelease[] = [
+  {
+    version: 'v0.2.10',
+    date: '2026-12-19',
+    sections: [
+      {
+        icon: 'lucide:sparkles',
+        titleZh: '新增功能',
+        titleEn: 'New Features',
+        items: [
+          {
+            icon: 'lucide:cpu',
+            titleZh: '内置 MCP · 全 6 大菜单 42 项能力',
+            titleEn: 'Built-in MCP Server Covering All 6 Modules',
+            zh: '桌面端新增标准 MCP 服务，全面覆盖台历、统计总览、党务台账（8 项子菜单）、党务资源（4 项子菜单）、档案柜与组织流程，支持一键复制提示词让 AI 自动配置接入',
+            en: 'Added a built-in MCP server with 42 tools across Calendar, Analytics, Party Ledgers (8 submenus), Resources (4 submenus), Archive, and Organization, with a one-click AI auto-setup prompt',
+            detailZh:
+              '同时提供 Streamable HTTP（实时联动桌面界面）与 Stdio 本地命令（桌面端未启动也能离线直连），适配腾讯 WorkBuddy、Cherry Studio、Trae、Qoder、Cursor、Antigravity、Claude Code、Claude Desktop 等工具；全部 42 项接口均附带 MCP 标准风险标注，支持客户端在非全自动模式下弹窗确认。',
+            detailEn:
+              'Supports both Streamable HTTP (live UI sync) and dual-mode Stdio (offline capable), with standard MCP tool annotations for client-side confirmation prompts.'
+          },
+          {
+            icon: 'lucide:shield-check',
+            titleZh: '隐私保护、读写删除分级权限与模块开关 + 一键回滚',
+            titleEn: 'Privacy Guard, Read/Write/Delete Controls, Module Toggles & Rollback',
+            zh: '可自由控制「隐私保护」「允许修改数据」「允许删除数据（默认关闭）」及各菜单/子菜单开放范围；开启隐私保护时仍支持党员发展五阶段统计、考勤/党费汇总率等零隐私查询，每次写入自动留底快照一键回滚',
+            en: 'Fine-grained toggles for Privacy Protection, Read-Only mode, and every menu/submenu, plus live activity drawer with one-click snapshot rollback',
+            detailZh:
+              '隐私保护默认开启（自动隐藏人名、证件、电话、谈话正文与档案文件内容）；关闭隐私保护后身份证与手机号默认仍打码；永久禁止清空数据、清空回收站与硬删有历史台账成员，并与应用锁实时联动。',
+            detailEn:
+              'Privacy protection is on by default; ID cards and phones remain masked even when disabled unless explicitly opted in. Destructive wipes and hard-deletes remain permanently blocked.'
+          }
+        ]
+      },
+      {
+        icon: 'lucide:sliders-horizontal',
+        titleZh: '体验优化',
+        titleEn: 'Improvements',
+        items: [
+          {
+            icon: 'lucide:layout-panel-left',
+            titleZh: '设置页重构 · 外观迁移与顶栏右侧自定义',
+            titleEn: 'Redesigned Settings, Appearance Tab & Custom Topbar',
+            zh: '设置页改为整体居中单列布局（含 6 大分类与「详细说明」开关），迁移主题配置至「外观与界面」、在「常规」支持自定义顶部右侧菜单显隐，并在「关于」新增更新内容弹窗',
+            en: 'Redesigned Settings with centered layout, migrated theme settings into Appearance, added top-right toolbar customization under General, and added a Release Notes modal under About',
+            detailZh:
+              '同时优化默认体验：国内镜像加速默认开启、底部信息栏默认关闭、顶栏采用精简默认；原右上角侧边主题抽屉可在开启顶栏「主题配置」按钮时随时唤出，并彻底修复 Windows 离线环境下语言切换等图标偶发消失的问题。',
+            detailEn:
+              'CN mirror enabled and footer hidden by default; slide-out theme drawer stays available when its topbar button is toggled on; fixed offline missing icons on Windows.'
+          },
+          {
+            icon: 'lucide:move-horizontal',
+            titleZh: '分栏与表头弹性阻尼回弹 + 档案柜预览栏修复',
+            titleEn: 'Elastic Rubber-Band Resizing & Archive Preview Fix',
+            zh: '为档案柜左右分栏及全部表格列宽拖拽新增弹性阻尼与松手回弹手感，同时修复档案柜右侧「快速预览与属性」在最窄宽度下删除图标越界裁切的问题',
+            en: 'Added tactile rubber-band resistance and spring snap-back to archive splitters and table column resizing, and fixed toolbar overflow in the archive preview pane'
+          }
+        ]
+      }
+    ]
+  },
   {
     version: 'v0.2.9',
     date: '2026-12-02',
@@ -567,4 +629,26 @@ export const CHANGELOG_HISTORY: ChangelogRelease[] = [
 
 export const APP_VERSION = CHANGELOG_HISTORY[0].version;
 export const APP_RELEASE_DATE = CHANGELOG_HISTORY[0].date;
-export const LATEST_CHANGELOG: ChangelogSection[] = CHANGELOG_HISTORY[0].sections;
+
+const CHANGELOG_SEEN_KEY = 'sct:changelog:seen-version';
+
+function readChangelogUnread(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(CHANGELOG_SEEN_KEY) !== APP_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+export const hasUnreadChangelog = ref<boolean>(readChangelogUnread());
+
+export function markChangelogSeen(): void {
+  hasUnreadChangelog.value = false;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CHANGELOG_SEEN_KEY, APP_VERSION);
+    }
+  } catch {
+    /* ignore */
+  }
+}

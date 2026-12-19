@@ -6,6 +6,7 @@
  */
 import { computed, reactive, ref } from 'vue';
 import { INCOMING_AUDIT_ITEMS } from '@/constants/workspace-presets';
+import { notifyExportSaved } from '@/utils/save-file';
 import { buildArchiveVerifyLetterText, downloadTextAsDoc } from '@/utils/transfer';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -125,8 +126,8 @@ async function handleExportVerifyLetter() {
     '关于商请核实党员档案材料的函',
     text
   );
-  if (res === 'saved') {
-    window.$message?.success('《商请核实党员档案材料的函》已导出');
+  if (res.status === 'saved') {
+    notifyExportSaved(res, '《商请核实党员档案材料的函》已导出');
   }
 }
 

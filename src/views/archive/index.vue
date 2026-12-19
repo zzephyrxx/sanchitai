@@ -42,6 +42,7 @@ import {
   sanitizeArchiveSegment
 } from '@/utils/archive-templates';
 import { isMacPlatform } from '@/utils/desktop-bridge';
+import { ELASTIC_SPRING_TRANSITION, applyElasticBounds, clampBounds, isOutOfBounds } from '@/utils/elastic-resize';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import ArchiveMoveModal from './modules/archive-move-modal.vue';
 import ArchivePreviewPane from './modules/archive-preview-pane.vue';
@@ -56,8 +57,14 @@ type SortField = 'name' | 'modifiedAt' | 'size' | 'ext';
 
 const PANE_WIDTHS_KEY = 'sct:archive-pane-widths:v1';
 const SHOW_HIDDEN_KEY = 'sct:archive-show-hidden:v1';
+const MIN_LEFT_WIDTH = 200;
+const MAX_LEFT_WIDTH = 400;
 const DEFAULT_LEFT_WIDTH = 236;
+const MIN_RIGHT_WIDTH = 320;
+const MAX_RIGHT_WIDTH = 560;
 const DEFAULT_RIGHT_WIDTH = 352;
+const MIN_CENTER_WIDTH = 360;
+const ELASTIC_OVERDRAW_PX = 42;
 
 const route = useRoute();
 const router = useRouter();
@@ -65,15 +72,21 @@ const workStore = useWorkDataStore();
 
 const osExplorerName = isMacPlatform ? '访达 (Finder)' : '资源管理器';
 
-// ---------------- 左右分栏可拖拽宽度 ----------------
+// ---------------- 左右分栏可拖拽宽度（支持橡皮筋阻尼 + 松手弹性回弹） ----------------
 function loadSavedWidths(): { left: number; right: number } {
   try {
     const raw = localStorage.getItem(PANE_WIDTHS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as { left?: number; right?: number };
       return {
-        left: typeof parsed.left === 'number' ? Math.min(400, Math.max(180, parsed.left)) : DEFAULT_LEFT_WIDTH,
-        right: typeof parsed.right === 'number' ? Math.min(560, Math.max(270, parsed.right)) : DEFAULT_RIGHT_WIDTH
+        left:
+          typeof parsed.left === 'number'
+            ? clampBounds(parsed.left, MIN_LEFT_WIDTH, MAX_LEFT_WIDTH)
+            : DEFAULT_LEFT_WIDTH,
+        right:
+          typeof parsed.right === 'number'
+            ? clampBounds(parsed.right, MIN_RIGHT_WIDTH, MAX_RIGHT_WIDTH)
+            : DEFAULT_RIGHT_WIDTH
       };
     }
   } catch {
@@ -90,39 +103,116 @@ function savePaneWidths(left: number, right: number) {
   }
 }
 
+const archiveShellRef = ref<HTMLElement | null>(null);
 const initialWidths = loadSavedWidths();
 const leftWidth = ref(initialWidths.left);
 const rightWidth = ref(initialWidths.right);
 const resizingSide = ref<'left' | 'right' | null>(null);
+const bouncingSide = ref<'left' | 'right' | null>(null);
+const overstretchedSide = ref<'left' | 'right' | null>(null);
+let bounceTimer: ReturnType<typeof setTimeout> | null = null;
+let shellResizeObserver: ResizeObserver | null = null;
 let resizeStartX = 0;
 let resizeOriginWidth = 0;
+let activePointerId: number | null = null;
 
-function onResizePointerMove(e: PointerEvent) {
-  if (!resizingSide.value) return;
-  const dx = e.clientX - resizeStartX;
-  if (resizingSide.value === 'left') {
-    leftWidth.value = Math.round(Math.min(400, Math.max(180, resizeOriginWidth + dx)));
-  } else {
-    rightWidth.value = Math.round(Math.min(560, Math.max(270, resizeOriginWidth - dx)));
+function getSafeMaxWidth(side: 'left' | 'right'): number {
+  const shellW = archiveShellRef.value?.clientWidth ?? 0;
+  if (side === 'left') {
+    if (shellW <= 0) return MAX_LEFT_WIDTH;
+    const rightSpace =
+      showInspector.value && backendAvailable.value && browseMode.value !== 'trash' ? rightWidth.value : 0;
+    return Math.max(MIN_LEFT_WIDTH, Math.min(MAX_LEFT_WIDTH, shellW - rightSpace - MIN_CENTER_WIDTH));
+  }
+  if (shellW <= 0) return MAX_RIGHT_WIDTH;
+  return Math.max(MIN_RIGHT_WIDTH, Math.min(MAX_RIGHT_WIDTH, shellW - leftWidth.value - MIN_CENTER_WIDTH));
+}
+
+function triggerBounce(side: 'left' | 'right') {
+  if (bounceTimer) clearTimeout(bounceTimer);
+  bouncingSide.value = side;
+  bounceTimer = setTimeout(() => {
+    bouncingSide.value = null;
+    bounceTimer = null;
+  }, 310);
+}
+
+function clampWidthsToShell() {
+  if (resizingSide.value) return;
+  const shellW = archiveShellRef.value?.clientWidth ?? 0;
+  if (shellW <= 0) return;
+  const hasRight = showInspector.value && backendAvailable.value && browseMode.value !== 'trash';
+  const maxRight = hasRight
+    ? Math.max(MIN_RIGHT_WIDTH, Math.min(MAX_RIGHT_WIDTH, shellW - MIN_LEFT_WIDTH - MIN_CENTER_WIDTH))
+    : MAX_RIGHT_WIDTH;
+  if (hasRight && rightWidth.value > maxRight) {
+    rightWidth.value = clampBounds(rightWidth.value, MIN_RIGHT_WIDTH, maxRight);
+  }
+  const rightSpace = hasRight ? rightWidth.value : 0;
+  const maxLeft = Math.max(MIN_LEFT_WIDTH, Math.min(MAX_LEFT_WIDTH, shellW - rightSpace - MIN_CENTER_WIDTH));
+  if (leftWidth.value > maxLeft) {
+    leftWidth.value = clampBounds(leftWidth.value, MIN_LEFT_WIDTH, maxLeft);
   }
 }
 
-function stopResize() {
+function onResizePointerMove(e: PointerEvent) {
   if (!resizingSide.value) return;
+  if (activePointerId !== null && e.pointerId !== activePointerId) return;
+  const dx = e.clientX - resizeStartX;
+  if (resizingSide.value === 'left') {
+    const raw = resizeOriginWidth + dx;
+    const maxW = getSafeMaxWidth('left');
+    leftWidth.value = applyElasticBounds(raw, MIN_LEFT_WIDTH, maxW, ELASTIC_OVERDRAW_PX);
+    overstretchedSide.value = isOutOfBounds(raw, MIN_LEFT_WIDTH, maxW) ? 'left' : null;
+  } else {
+    const raw = resizeOriginWidth - dx;
+    const maxW = getSafeMaxWidth('right');
+    rightWidth.value = applyElasticBounds(raw, MIN_RIGHT_WIDTH, maxW, ELASTIC_OVERDRAW_PX);
+    overstretchedSide.value = isOutOfBounds(raw, MIN_RIGHT_WIDTH, maxW) ? 'right' : null;
+  }
+}
+
+function stopResize(e?: PointerEvent | Event) {
+  if (!resizingSide.value) return;
+  if (e && 'pointerId' in e && activePointerId !== null && (e as PointerEvent).pointerId !== activePointerId) return;
+  const side = resizingSide.value;
   resizingSide.value = null;
+  activePointerId = null;
+  overstretchedSide.value = null;
   document.body.style.userSelect = '';
   document.body.style.cursor = '';
   window.removeEventListener('pointermove', onResizePointerMove);
   window.removeEventListener('pointerup', stopResize);
   window.removeEventListener('pointercancel', stopResize);
   window.removeEventListener('blur', stopResize);
+
+  if (side === 'left') {
+    const maxW = getSafeMaxWidth('left');
+    if (isOutOfBounds(leftWidth.value, MIN_LEFT_WIDTH, maxW)) {
+      triggerBounce('left');
+      leftWidth.value = clampBounds(leftWidth.value, MIN_LEFT_WIDTH, maxW);
+    }
+  } else {
+    const maxW = getSafeMaxWidth('right');
+    if (isOutOfBounds(rightWidth.value, MIN_RIGHT_WIDTH, maxW)) {
+      triggerBounce('right');
+      rightWidth.value = clampBounds(rightWidth.value, MIN_RIGHT_WIDTH, maxW);
+    }
+  }
   savePaneWidths(leftWidth.value, rightWidth.value);
 }
 
 function startResize(side: 'left' | 'right', e: PointerEvent) {
+  if (e.button !== 0) return;
   e.preventDefault();
   stopResize();
+  if (bounceTimer) {
+    clearTimeout(bounceTimer);
+    bounceTimer = null;
+  }
+  bouncingSide.value = null;
   resizingSide.value = side;
+  activePointerId = e.pointerId;
   resizeStartX = e.clientX;
   resizeOriginWidth = side === 'left' ? leftWidth.value : rightWidth.value;
   document.body.style.userSelect = 'none';
@@ -142,8 +232,9 @@ function readShowHiddenPref(): boolean {
 }
 
 function resetPaneWidth(side: 'left' | 'right') {
-  if (side === 'left') leftWidth.value = DEFAULT_LEFT_WIDTH;
-  else rightWidth.value = DEFAULT_RIGHT_WIDTH;
+  triggerBounce(side);
+  if (side === 'left') leftWidth.value = clampBounds(DEFAULT_LEFT_WIDTH, MIN_LEFT_WIDTH, getSafeMaxWidth('left'));
+  else rightWidth.value = clampBounds(DEFAULT_RIGHT_WIDTH, MIN_RIGHT_WIDTH, getSafeMaxWidth('right'));
   savePaneWidths(leftWidth.value, rightWidth.value);
 }
 
@@ -1172,12 +1263,25 @@ function handleKeyDown(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', handleKeyDown);
+  if (typeof ResizeObserver !== 'undefined' && archiveShellRef.value) {
+    shellResizeObserver = new ResizeObserver(() => {
+      clampWidthsToShell();
+    });
+    shellResizeObserver.observe(archiveShellRef.value);
+  }
   backendAvailable.value = isArchiveBackendAvailable();
   if (!backendAvailable.value) return;
   await refreshMetaAndTree();
   const initialDir = typeof route.query.dir === 'string' ? route.query.dir : '';
   await loadFolder(initialDir, false);
 });
+
+watch(
+  () => showInspector.value && backendAvailable.value && browseMode.value !== 'trash',
+  () => {
+    clampWidthsToShell();
+  }
+);
 
 watch(
   () => route.query.dir,
@@ -1192,6 +1296,12 @@ watch(
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeyDown);
   stopResize();
+  shellResizeObserver?.disconnect();
+  shellResizeObserver = null;
+  if (bounceTimer) {
+    clearTimeout(bounceTimer);
+    bounceTimer = null;
+  }
   if (searchTimer) clearTimeout(searchTimer);
 });
 
@@ -1210,11 +1320,14 @@ const mkdirMenuOptions: DropdownOption[] = [
 
 <template>
   <div class="h-full min-h-560px flex flex-col">
-    <div data-tour="archive-workspace" class="archive-shell min-h-0 flex flex-1 overflow-hidden">
-      <!-- 1. 左侧导航栏（可拖拽宽度） -->
+    <div ref="archiveShellRef" data-tour="archive-workspace" class="archive-shell min-h-0 flex flex-1 overflow-hidden">
+      <!-- 1. 左侧导航栏（可拖拽宽度，带弹性回弹） -->
       <aside
         class="archive-sidebar flex flex-shrink-0 flex-col bg-[var(--sct-page)]/60"
-        :style="{ width: `${leftWidth}px` }"
+        :style="{
+          width: `${leftWidth}px`,
+          transition: bouncingSide === 'left' && resizingSide !== 'left' ? ELASTIC_SPRING_TRANSITION : undefined
+        }"
       >
         <div class="archive-sidebar-scroll min-h-0 flex-1 overflow-y-auto">
           <!-- Finder 快捷位置 -->
@@ -1350,7 +1463,7 @@ const mkdirMenuOptions: DropdownOption[] = [
       <!-- 左侧拖拽分隔条（双击恢复默认宽度） -->
       <div
         class="archive-splitter"
-        :class="{ 'is-dragging': resizingSide === 'left' }"
+        :class="{ 'is-dragging': resizingSide === 'left', 'is-overstretched': overstretchedSide === 'left' }"
         title="拖动调整左侧目录栏宽度（双击恢复默认）"
         @pointerdown="startResize('left', $event)"
         @dblclick="resetPaneWidth('left')"
@@ -1937,19 +2050,20 @@ const mkdirMenuOptions: DropdownOption[] = [
       <div
         v-if="showInspector && backendAvailable && browseMode !== 'trash'"
         class="archive-splitter"
-        :class="{ 'is-dragging': resizingSide === 'right' }"
+        :class="{ 'is-dragging': resizingSide === 'right', 'is-overstretched': overstretchedSide === 'right' }"
         title="拖动调整右侧预览栏宽度（双击恢复默认）"
         @pointerdown="startResize('right', $event)"
         @dblclick="resetPaneWidth('right')"
       />
 
-      <!-- 3. 右侧快速预览与属性检查器（可拖拽宽度） -->
+      <!-- 3. 右侧快速预览与属性检查器（可拖拽宽度，带弹性回弹） -->
       <ArchivePreviewPane
         v-if="showInspector && backendAvailable && browseMode !== 'trash'"
         :entry="activeEntry"
         :width="rightWidth"
         :is-pinned="Boolean(activeEntry?.isDir && pinnedPathSet.has(activeEntry.relPath))"
         :is-resizing="resizingSide !== null"
+        :is-bouncing="bouncingSide === 'right'"
         @close="showInspector = false"
         @rename="openRenameModal"
         @move="e => openMoveModalFor([e.relPath])"
@@ -2133,6 +2247,12 @@ const mkdirMenuOptions: DropdownOption[] = [
   left: 1px;
   width: 3px;
   background-color: var(--sct-accent, #a81c24);
+}
+
+.archive-splitter.is-overstretched::after {
+  left: 1px;
+  width: 3px;
+  background-color: #d97706;
 }
 
 .archive-sidebar-scroll {

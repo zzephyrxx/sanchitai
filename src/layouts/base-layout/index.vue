@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent } from 'vue';
+import { computed, defineAsyncComponent, watch } from 'vue';
 import { AdminLayout, LAYOUT_SCROLL_EL_ID } from '@sa/materials';
 import type { LayoutMode } from '@sa/materials';
 import { useAppStore } from '@/store/modules/app';
@@ -20,6 +20,16 @@ defineOptions({
 
 const appStore = useAppStore();
 const themeStore = useThemeStore();
+
+watch(
+  () => themeStore.header.tools.themeConfig,
+  visible => {
+    if (!visible && appStore.themeDrawerVisible) {
+      appStore.closeThemeDrawer();
+    }
+  },
+  { immediate: true }
+);
 const { secondLevelMenus, childLevelMenus, isActiveFirstLevelMenuHasChildren } = provideMixMenuContext();
 
 const GlobalMenu = defineAsyncComponent(() => import('../modules/global-menu/index.vue'));
@@ -154,7 +164,7 @@ function getSiderAndCollapsedWidth(isCollapsed: boolean) {
       <ModuleManagerButton floating />
       <GuideButton floating />
     </div>
-    <ThemeDrawer />
+    <ThemeDrawer v-if="themeStore.header.tools.themeConfig" />
     <template #footer>
       <GlobalFooter />
     </template>

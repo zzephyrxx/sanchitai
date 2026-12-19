@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { NPopconfirm } from 'naive-ui';
+import { liveQuery } from 'dexie';
 import { COMMITTEE_ROLE_PRESETS, getDefaultDutyForRole } from '@/constants/committee-roles';
 import type { CommitteeRolePreset } from '@/constants/committee-roles';
 import { DEV_NODES } from '@/constants/dev-nodes';
 import type { DevNodeDef } from '@/constants/dev-nodes';
+import { schedulePushToBridge } from '@/utils/desktop-bridge';
 import { onTourCommand } from '@/utils/onboarding-bus';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
+import { db, setMeta } from '@/db/db';
 import MemberCard from '@/views/ledger/members/modules/member-card.vue';
 import OrgMindmap from './modules/org-mindmap.vue';
 
@@ -584,28 +587,38 @@ function createDefaultAcademyNodes(): AcademyNode[] {
 
 const academyNodes = ref<AcademyNode[]>([]);
 const academyLoaded = ref(false);
+let academyFlowSub: { unsubscribe: () => void } | null = null;
 
-onMounted(async () => {
-  try {
-    const { getMeta } = await import('@/db/db');
-    const saved = await getMeta<AcademyNode[]>('academy-flow');
-    // 若旧缓存为早期 4 条简易表格数据，自动升级为完整 25 步学院可视化流程图数据
-    if (saved && saved.length >= 10 && saved[0]?.stageIndex) {
-      academyNodes.value = saved;
-    } else {
+onMounted(() => {
+  academyFlowSub = liveQuery(async () => {
+    const row = await db.meta.get('academy-flow');
+    return row?.value as AcademyNode[] | undefined;
+  }).subscribe({
+    next: saved => {
+      // 若旧缓存为早期 4 条简易表格数据，自动升级为完整 25 步学院可视化流程图数据
+      if (Array.isArray(saved) && saved.length >= 10 && saved[0]?.stageIndex) {
+        academyNodes.value = saved;
+      } else {
+        academyNodes.value = createDefaultAcademyNodes();
+      }
+      academyLoaded.value = true;
+    },
+    error: () => {
       academyNodes.value = createDefaultAcademyNodes();
+      academyLoaded.value = true;
     }
-  } catch {
-    academyNodes.value = createDefaultAcademyNodes();
-  } finally {
-    academyLoaded.value = true;
-  }
+  });
+});
+
+onBeforeUnmount(() => {
+  academyFlowSub?.unsubscribe();
+  academyFlowSub = null;
 });
 
 async function saveAcademy() {
   try {
-    const { setMeta } = await import('@/db/db');
     await setMeta('academy-flow', JSON.parse(JSON.stringify(academyNodes.value)));
+    schedulePushToBridge();
     window.$message?.success('学院版发展流程已保存');
   } catch (err) {
     window.$message?.error(`保存失败：${(err as Error).message}`);

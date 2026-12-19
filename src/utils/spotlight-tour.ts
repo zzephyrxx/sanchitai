@@ -1,5 +1,5 @@
 /**
- * 三尺台 v0.2.9 跨页核心「新手引导动画」引擎（基于 driver.js，精炼 25 步覆盖全部 16 模块）
+ * 三尺台 v0.2.10 跨页核心「新手引导动画」引擎（基于 driver.js，精炼 26 步覆盖全部 17 模块）
  *
  * 性能与体验优化：
  * - 启动时后台静默预加载后续页面懒加载代码包（消除跨页首次跳转卡顿）
@@ -227,7 +227,7 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       selector: '[data-tour="header-tools"]',
       title: '全局工具与 ⌘K / Ctrl+K 速搜',
       description:
-        '按 <code>⌘K</code> / <code>Ctrl+K</code> 全局跨模块检索；支持支部徽章、墨韵/电子纸双皮肤、界面密度、字号缩放与一键锁屏。',
+        '按 <code>⌘K</code> / <code>Ctrl+K</code> 全局跨模块检索；顶栏显示项可在<strong>「设置 → 常规」</strong>自定义，皮肤与字号可在<strong>「设置 → 外观与界面」</strong>调整。',
       side: 'bottom',
       align: 'end',
       accent: '#2563eb'
@@ -477,7 +477,8 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
     {
       id: 'settings-backup',
       route: '/settings',
-      beforeCommands: ['tour:cleanup'],
+      beforeCommands: ['tour:cleanup', 'tour:settings-data'],
+      settleMs: 120,
       selector: '[data-tour="settings-backup"]',
       title: '10+10 快照、换届交接与存储路径',
       description: '纯本地离线零上报，内置 20 份环形快照防误删，换届用 <code>.sctpack</code> 按模块加密一键移交。',
@@ -486,13 +487,26 @@ export async function runSpotlightTour(router: Router, startStepId?: string): Pr
       accent: '#1e6b4b'
     },
     {
+      id: 'settings-mcp',
+      route: '/settings',
+      beforeCommands: ['tour:cleanup', 'tour:settings-ai'],
+      settleMs: 120,
+      selector: '[data-tour="settings-mcp"]',
+      title: 'MCP · 自由勾选开放模块',
+      description:
+        '桌面端可选开启本地 MCP 服务，支持一键复制提示词让 AI 自动配置、隐私保护/只读控制、6 大菜单模块自由勾选与操作快照一键回滚。',
+      side: 'top',
+      align: 'center',
+      accent: '#A81C24'
+    },
+    {
       id: 'guide-entry',
       expandSider: true,
       beforeCommands: ['tour:cleanup'],
       settleMs: 120,
       selector: '[data-tour="guide-entry"]',
       title: '左下角「模块管理」与「使用指南」',
-      description: '引导完成！日后随时点左下角自由开关菜单模块、查阅 16 模块完整手册或重放本引导动画。',
+      description: '引导完成！日后随时点左下角自由开关菜单模块、查阅 17 模块完整手册或重放本引导动画。',
       side: 'right',
       align: 'end',
       accent: '#BC0000'

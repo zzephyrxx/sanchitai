@@ -74,6 +74,18 @@ declare namespace App {
           /** Whether to show the GlobalSearch */
           visible: boolean;
         };
+        /** Customizable top-right header tools visibility */
+        tools: {
+          mcpStatus: boolean;
+          openMode: boolean;
+          branchBadge: boolean;
+          identityBadge: boolean;
+          fullscreen: boolean;
+          themeSchema: boolean;
+          themeConfig: boolean;
+          changelog: boolean;
+          appLock: boolean;
+        };
       };
       /** Tab */
       tab: {

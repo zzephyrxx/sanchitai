@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { NPopconfirm } from 'naive-ui';
+import { liveQuery } from 'dexie';
 import { KNOWLEDGE_CATEGORIES, KNOWLEDGE_ITEMS } from '@/constants/knowledge-data';
 import type { KnowledgeItem } from '@/constants/knowledge-data';
+import { schedulePushToBridge } from '@/utils/desktop-bridge';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
 import EmptyFancy from '@/components/custom/empty-fancy.vue';
-import { getMeta, setMeta } from '@/db/db';
+import { db, setMeta } from '@/db/db';
 
 defineOptions({ name: 'KnowledgePage' });
 
@@ -42,29 +44,41 @@ function imgUrl(item: UnifiedKnowledgeItem): string {
 const customItems = ref<CustomKnowledgeItem[]>([]);
 const hiddenBuiltinIds = ref<string[]>([]);
 
-onMounted(async () => {
-  try {
-    const [saved, hidden] = await Promise.all([
-      getMeta<CustomKnowledgeItem[]>(CUSTOM_META_KEY),
-      getMeta<string[]>(HIDDEN_BUILTIN_META_KEY)
+let metaSub: { unsubscribe: () => void } | null = null;
+
+onMounted(() => {
+  metaSub = liveQuery(async () => {
+    const [savedRow, hiddenRow] = await Promise.all([
+      db.meta.get(CUSTOM_META_KEY),
+      db.meta.get(HIDDEN_BUILTIN_META_KEY)
     ]);
-    if (Array.isArray(saved)) {
-      customItems.value = saved;
+    return {
+      saved: Array.isArray(savedRow?.value) ? (savedRow.value as CustomKnowledgeItem[]) : [],
+      hidden: Array.isArray(hiddenRow?.value)
+        ? (hiddenRow.value as unknown[]).filter((id): id is string => typeof id === 'string')
+        : []
+    };
+  }).subscribe({
+    next: data => {
+      customItems.value = data.saved;
+      hiddenBuiltinIds.value = data.hidden;
     }
-    if (Array.isArray(hidden)) {
-      hiddenBuiltinIds.value = hidden.filter((id): id is string => typeof id === 'string');
-    }
-  } catch {
-    /* ignore empty db */
-  }
+  });
+});
+
+onBeforeUnmount(() => {
+  metaSub?.unsubscribe();
+  metaSub = null;
 });
 
 async function persistCustomItems() {
   await setMeta(CUSTOM_META_KEY, JSON.parse(JSON.stringify(customItems.value)));
+  schedulePushToBridge();
 }
 
 async function persistHiddenBuiltinIds() {
   await setMeta(HIDDEN_BUILTIN_META_KEY, [...hiddenBuiltinIds.value]);
+  schedulePushToBridge();
 }
 
 const hiddenBuiltinSet = computed(() => new Set(hiddenBuiltinIds.value));
@@ -141,7 +155,7 @@ const uploadForm = reactive<{
   fileName: string;
 }>({
   title: '',
-  category: '支部建设',
+  category: '综合',
   customType: 'image',
   imageDataUrl: '',
   markdown: '',
@@ -151,7 +165,7 @@ const uploadForm = reactive<{
 function openUploadModal() {
   uploadForm.title = '';
   const matchedCat = KNOWLEDGE_CATEGORIES.find(c => c === activeCat.value);
-  uploadForm.category = matchedCat ?? '支部建设';
+  uploadForm.category = matchedCat ?? '综合';
   uploadForm.customType = 'image';
   uploadForm.imageDataUrl = '';
   uploadForm.markdown = '';
@@ -403,6 +417,7 @@ function mdSummaryLines(md?: string): string[] {
             tag="a"
             href="https://www.12371.cn/special/tx/"
             target="_blank"
+            rel="noopener noreferrer"
             size="small"
             secondary
             type="primary"
@@ -617,6 +632,7 @@ function mdSummaryLines(md?: string): string[] {
             tag="a"
             :href="activeItem.sourceUrl"
             target="_blank"
+            rel="noopener noreferrer"
             size="tiny"
             type="primary"
             secondary

@@ -41,27 +41,27 @@ const options = computed(() => {
     {
       key: 'closeCurrent',
       label: $t('dropdown.closeCurrent'),
-      icon: SvgIconVNode({ icon: 'ant-design:close-outlined', fontSize: 18 })
+      icon: SvgIconVNode({ icon: 'lucide:x', fontSize: 16 })
     },
     {
       key: 'closeOther',
       label: $t('dropdown.closeOther'),
-      icon: SvgIconVNode({ icon: 'ant-design:column-width-outlined', fontSize: 18 })
+      icon: SvgIconVNode({ icon: 'lucide:fold-horizontal', fontSize: 16 })
     },
     {
       key: 'closeLeft',
       label: $t('dropdown.closeLeft'),
-      icon: SvgIconVNode({ icon: 'mdi:format-horizontal-align-left', fontSize: 18 })
+      icon: SvgIconVNode({ icon: 'lucide:arrow-left-to-line', fontSize: 16 })
     },
     {
       key: 'closeRight',
       label: $t('dropdown.closeRight'),
-      icon: SvgIconVNode({ icon: 'mdi:format-horizontal-align-right', fontSize: 18 })
+      icon: SvgIconVNode({ icon: 'lucide:arrow-right-to-line', fontSize: 16 })
     },
     {
       key: 'closeAll',
       label: $t('dropdown.closeAll'),
-      icon: SvgIconVNode({ icon: 'ant-design:line-outlined', fontSize: 18 })
+      icon: SvgIconVNode({ icon: 'lucide:minus', fontSize: 16 })
     }
   ];
 
@@ -70,13 +70,13 @@ const options = computed(() => {
       opts.push({
         key: 'unpin',
         label: $t('dropdown.unpin'),
-        icon: SvgIconVNode({ icon: 'mdi:pin-off-outline', fontSize: 18 })
+        icon: SvgIconVNode({ icon: 'lucide:pin-off', fontSize: 16 })
       });
     } else {
       opts.push({
         key: 'pin',
         label: $t('dropdown.pin'),
-        icon: SvgIconVNode({ icon: 'mdi:pin-outline', fontSize: 18 })
+        icon: SvgIconVNode({ icon: 'lucide:pin', fontSize: 16 })
       });
     }
   }

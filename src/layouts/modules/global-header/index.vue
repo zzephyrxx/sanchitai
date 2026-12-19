@@ -10,6 +10,7 @@ import BranchBadge from './components/branch-badge.vue';
 import ChangelogButton from './components/changelog-button.vue';
 import IdentityBadge from './components/identity-badge.vue';
 import LockButton from './components/lock-button.vue';
+import McpStatusPill from './components/mcp-status-pill.vue';
 import OpenModeButton from './components/open-mode-button.vue';
 import ThemeButton from './components/theme-button.vue';
 
@@ -42,20 +43,23 @@ const { isFullscreen, toggle } = useFullscreen();
       <GlobalBreadcrumb v-if="!appStore.isMobile" class="ml-10px hidden md:flex" />
     </div>
     <div data-tour="header-tools" class="h-full min-w-0 flex-y-center flex-shrink-0 justify-end gap-4px">
-      <div class="hidden items-center lg:inline-flex">
+      <div v-if="themeStore.header.tools.mcpStatus" class="inline-flex items-center">
+        <McpStatusPill />
+      </div>
+      <div v-if="!appStore.isMobile && themeStore.header.tools.openMode" class="inline-flex items-center">
         <OpenModeButton />
       </div>
-      <div class="hidden items-center sm:inline-flex">
+      <div v-if="themeStore.header.tools.branchBadge" class="hidden items-center sm:inline-flex">
         <BranchBadge />
       </div>
-      <div class="hidden items-center md:inline-flex">
+      <div v-if="themeStore.header.tools.identityBadge" class="hidden items-center md:inline-flex">
         <IdentityBadge />
       </div>
       <GlobalSearch v-if="themeStore.header.globalSearch.visible" />
-      <div v-if="!appStore.isMobile" class="hidden items-center xl:inline-flex">
+      <div v-if="!appStore.isMobile && themeStore.header.tools.fullscreen" class="inline-flex items-center">
         <FullScreen :full="isFullscreen" @click="toggle" />
       </div>
-      <div v-if="themeStore.header.multilingual.visible" class="hidden items-center lg:inline-flex">
+      <div v-if="themeStore.header.multilingual.visible" class="inline-flex items-center">
         <LangSwitch
           :lang="appStore.locale"
           :lang-options="appStore.localeOptions"
@@ -63,15 +67,16 @@ const { isFullscreen, toggle } = useFullscreen();
         />
       </div>
       <ThemeSchemaSwitch
+        v-if="themeStore.header.tools.themeSchema"
         :theme-schema="themeStore.themeScheme"
         :is-dark="themeStore.darkMode"
         @switch="(e: MouseEvent) => themeStore.toggleThemeSchemeWithTransition(e)"
       />
-      <ThemeButton />
-      <div class="hidden items-center xl:inline-flex">
+      <ThemeButton v-if="themeStore.header.tools.themeConfig" />
+      <div v-if="themeStore.header.tools.changelog" class="inline-flex items-center">
         <ChangelogButton />
       </div>
-      <LockButton />
+      <LockButton v-if="themeStore.header.tools.appLock" />
     </div>
   </DarkModeContainer>
 </template>

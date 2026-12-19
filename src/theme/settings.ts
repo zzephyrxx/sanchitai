@@ -38,10 +38,21 @@ export const themeSettings: App.Theme.ThemeSetting = {
       showIcon: true
     },
     multilingual: {
-      visible: true
+      visible: false
     },
     globalSearch: {
       visible: true
+    },
+    tools: {
+      mcpStatus: true,
+      openMode: false,
+      branchBadge: true,
+      identityBadge: true,
+      fullscreen: false,
+      themeSchema: true,
+      themeConfig: false,
+      changelog: false,
+      appLock: true
     }
   },
   tab: {
@@ -62,7 +73,7 @@ export const themeSettings: App.Theme.ThemeSetting = {
     autoSelectFirstMenu: false
   },
   footer: {
-    visible: true,
+    visible: false,
     fixed: false,
     height: 48,
     right: true
@@ -106,9 +117,4 @@ export const themeSettings: App.Theme.ThemeSetting = {
  *
  * If publish new version, use `overrideThemeSettings` to override certain theme settings
  */
-export const overrideThemeSettings: Partial<App.Theme.ThemeSetting> = {
-  layout: {
-    mode: 'vertical',
-    scrollMode: 'content'
-  }
-};
+export const overrideThemeSettings: Partial<App.Theme.ThemeSetting> = {};

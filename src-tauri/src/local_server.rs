@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -89,6 +89,15 @@ struct DataDirPointer {
     custom_dir: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportFileFilter {
+    #[serde(default)]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub description: String,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct LocalServerState {
     pub port: u16,
@@ -97,8 +106,14 @@ pub struct LocalServerState {
     pub data_dir: Arc<RwLock<PathBuf>>,
     pub archive_dir: Arc<RwLock<Option<PathBuf>>>,
     approved_dirs: Arc<Mutex<HashSet<PathBuf>>>,
+    approved_save_files: Arc<Mutex<HashMap<String, PathBuf>>>,
+    approved_export_dirs: Arc<Mutex<HashMap<String, PathBuf>>>,
+    recent_exported_paths: Arc<Mutex<HashSet<PathBuf>>>,
+    last_export_dir: Arc<RwLock<Option<PathBuf>>>,
     picker_busy: Arc<AtomicBool>,
-    io_lock: Arc<Mutex<()>>,
+    pub(crate) io_lock: Arc<Mutex<()>>,
+    pub mcp_sse_hub: crate::mcp::http::McpSseHub,
+    app_lock_locked: Arc<AtomicBool>,
 }
 
 pub(crate) struct PickerGuard(Arc<AtomicBool>);
@@ -110,25 +125,23 @@ impl Drop for PickerGuard {
 
 fn generate_session_token() -> String {
     let mut bytes = [0u8; 32];
-    let mut filled = false;
     #[cfg(unix)]
-    {
-        if let Ok(mut f) = fs::File::open("/dev/urandom") {
-            if f.read_exact(&mut bytes).is_ok() {
-                filled = true;
-            }
-        }
-    }
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
     if !filled {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let pid = std::process::id() as u64;
-        for chunk in bytes.chunks_mut(8) {
+        for (idx, chunk) in bytes.chunks_mut(8).enumerate() {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u128(now);
             h.write_u64(pid);
+            h.write_usize(idx);
             let v = h.finish().to_le_bytes();
             chunk.copy_from_slice(&v[..chunk.len()]);
         }
@@ -298,12 +311,49 @@ pub fn pick_folder_native() -> Result<Option<String>, String> {
 }
 
 pub fn pick_folder_native_with_prompt(prompt: &str) -> Result<Option<String>, String> {
-    let safe_prompt = prompt.replace('"', "'").replace('\'', "");
+    pick_folder_native_in_dir(prompt, None)
+}
+
+pub fn pick_folder_native_in_dir(prompt: &str, default_dir: Option<&Path>) -> Result<Option<String>, String> {
+    let safe_prompt = prompt.replace(['\r', '\n'], " ").trim().to_string();
+    let prompt_str = if safe_prompt.is_empty() {
+        "选择文件夹".to_string()
+    } else {
+        safe_prompt
+    };
+    let dir_str = default_dir
+        .filter(|d| d.is_dir())
+        .map(|d| strip_windows_verbatim(d).to_string_lossy().to_string())
+        .unwrap_or_default();
+
     #[cfg(target_os = "macos")]
     {
-        let script = format!(r#"POSIX path of (choose folder with prompt "{safe_prompt}")"#);
         let out = Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "set promptText to item 1 of argv",
+                "-e",
+                "set defaultDir to item 2 of argv",
+                "-e",
+                "activate",
+                "-e",
+                "if defaultDir is not \"\" then",
+                "-e",
+                "  return POSIX path of (choose folder with prompt promptText default location (POSIX file defaultDir))",
+                "-e",
+                "else",
+                "-e",
+                "  return POSIX path of (choose folder with prompt promptText)",
+                "-e",
+                "end if",
+                "-e",
+                "end run",
+                "--",
+                &prompt_str,
+                &dir_str,
+            ])
             .output()
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
         if !out.status.success() {
@@ -322,28 +372,44 @@ pub fn pick_folder_native_with_prompt(prompt: &str) -> Result<Option<String>, St
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = format!(
-            r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
+        let script = r#"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = '{safe_prompt}'
+$dlg.Description = $env:SCT_PICK_PROMPT
 $dlg.ShowNewFolderButton = $true
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {{
+if ($env:SCT_PICK_DIR -and (Test-Path -LiteralPath $env:SCT_PICK_DIR)) {
+  $dlg.SelectedPath = $env:SCT_PICK_DIR
+}
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
   Write-Output $dlg.SelectedPath
-}}
+}
 $owner.Dispose()
-"#
-        );
+"#;
         let out = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("SCT_PICK_PROMPT", &prompt_str)
+            .env("SCT_PICK_DIR", &dir_str)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
-        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "无法打开文件夹选择器".to_string()
+            } else {
+                format!("文件夹选择器异常退出: {stderr}")
+            });
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout)
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .to_string();
         if chosen.is_empty() {
             Ok(None)
         } else {
@@ -353,11 +419,32 @@ $owner.Dispose()
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let title_arg = format!("--title={safe_prompt}");
+        let title_arg = format!("--title={prompt_str}");
+        let mut zenity_args = vec![
+            "--file-selection".to_string(),
+            "--directory".to_string(),
+            title_arg,
+        ];
+        if !dir_str.is_empty() {
+            let dir_with_sep = if dir_str.ends_with('/') {
+                dir_str.clone()
+            } else {
+                format!("{dir_str}/")
+            };
+            zenity_args.push(format!("--filename={dir_with_sep}"));
+        }
         let out = Command::new("zenity")
-            .args(["--file-selection", "--directory", &title_arg])
+            .args(&zenity_args)
             .output()
-            .or_else(|_| Command::new("kdialog").args(["--getexistingdirectory"]).output())
+            .or_else(|_| {
+                if dir_str.is_empty() {
+                    Command::new("kdialog").args(["--getexistingdirectory"]).output()
+                } else {
+                    Command::new("kdialog")
+                        .args(["--getexistingdirectory", &dir_str])
+                        .output()
+                }
+            })
             .map_err(|e| format!("无法打开文件夹选择器: {e}"))?;
         if !out.status.success() {
             return Ok(None);
@@ -368,6 +455,330 @@ $owner.Dispose()
         } else {
             Ok(Some(chosen))
         }
+    }
+}
+
+fn sanitize_export_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>'))
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "export".to_string();
+    }
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return format!("_{trimmed}");
+    }
+    trimmed
+}
+
+fn normalize_filter_ext(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 16 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn extract_default_ext(suggested_name: &str, filters: &[ExportFileFilter]) -> String {
+    for f in filters {
+        for ext in &f.extensions {
+            if let Some(norm) = normalize_filter_ext(ext) {
+                return norm;
+            }
+        }
+    }
+    Path::new(suggested_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .and_then(normalize_filter_ext)
+        .unwrap_or_default()
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_windows_save_filter(filters: &[ExportFileFilter], default_ext: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for f in filters {
+        let exts: Vec<String> = f
+            .extensions
+            .iter()
+            .filter_map(|e| normalize_filter_ext(e).map(|n| format!("*.{n}")))
+            .collect();
+        if exts.is_empty() {
+            continue;
+        }
+        let desc = f
+            .description
+            .replace(['|', '\r', '\n'], " ")
+            .trim()
+            .to_string();
+        let label = if desc.is_empty() {
+            exts.join(", ")
+        } else {
+            format!("{desc} ({})", exts.join(", "))
+        };
+        parts.push(format!("{label}|{}", exts.join(";")));
+    }
+    if parts.is_empty() && !default_ext.is_empty() {
+        let pattern = format!("*.{default_ext}");
+        parts.push(format!("{} 文件 ({pattern})|{pattern}", default_ext.to_ascii_uppercase()));
+    }
+    parts.push("所有文件 (*.*)|*.*".to_string());
+    parts.join("|")
+}
+
+/// 跨平台系统原生「另存为」路径选择弹窗
+pub fn pick_save_file_native(
+    suggested_name: &str,
+    filters: &[ExportFileFilter],
+    prompt: Option<&str>,
+    default_dir: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let safe_name = sanitize_export_filename(suggested_name);
+    let default_ext = extract_default_ext(&safe_name, filters);
+    let safe_prompt = prompt
+        .unwrap_or("选择导出文件保存位置")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string();
+    let prompt_str = if safe_prompt.is_empty() {
+        "选择导出文件保存位置".to_string()
+    } else {
+        safe_prompt
+    };
+    let dir_str = default_dir
+        .filter(|d| d.is_dir())
+        .map(|d| strip_windows_verbatim(d).to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "set promptText to item 1 of argv",
+                "-e",
+                "set defaultName to item 2 of argv",
+                "-e",
+                "set defaultDir to item 3 of argv",
+                "-e",
+                "activate",
+                "-e",
+                "if defaultDir is not \"\" then",
+                "-e",
+                "  return POSIX path of (choose file name with prompt promptText default name defaultName default location (POSIX file defaultDir))",
+                "-e",
+                "else",
+                "-e",
+                "  return POSIX path of (choose file name with prompt promptText default name defaultName)",
+                "-e",
+                "end if",
+                "-e",
+                "end run",
+                "--",
+                &prompt_str,
+                &safe_name,
+                &dir_str,
+            ])
+            .output()
+            .map_err(|e| format!("无法打开保存路径选择器: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let mut path = PathBuf::from(chosen);
+        if path.extension().is_none() && !default_ext.is_empty() {
+            let with_ext = path.with_extension(&default_ext);
+            if !with_ext.exists() {
+                path = with_ext;
+            }
+        }
+        Ok(Some(path))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let filter_str = build_windows_save_filter(filters, &default_ext);
+        let script = r#"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+$dlg.Title = $env:SCT_SAVE_TITLE
+$dlg.FileName = $env:SCT_SAVE_NAME
+$dlg.OverwritePrompt = $true
+$dlg.AddExtension = $true
+$dlg.RestoreDirectory = $true
+if ($env:SCT_SAVE_DIR -and (Test-Path -LiteralPath $env:SCT_SAVE_DIR)) {
+  $dlg.InitialDirectory = $env:SCT_SAVE_DIR
+}
+if ($env:SCT_SAVE_EXT) {
+  $dlg.DefaultExt = $env:SCT_SAVE_EXT
+}
+if ($env:SCT_SAVE_FILTER) {
+  $dlg.Filter = $env:SCT_SAVE_FILTER
+}
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dlg.FileName
+}
+$owner.Dispose()
+"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .env("SCT_SAVE_TITLE", &prompt_str)
+            .env("SCT_SAVE_NAME", &safe_name)
+            .env("SCT_SAVE_DIR", &dir_str)
+            .env("SCT_SAVE_EXT", &default_ext)
+            .env("SCT_SAVE_FILTER", &filter_str)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("无法打开保存路径选择器: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "无法打开保存路径选择器".to_string()
+            } else {
+                format!("保存路径选择器异常退出: {stderr}")
+            });
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout)
+            .trim_start_matches('\u{feff}')
+            .trim()
+            .to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let mut path = PathBuf::from(chosen);
+        if path.extension().is_none() && !default_ext.is_empty() {
+            let with_ext = path.with_extension(&default_ext);
+            if !with_ext.exists() {
+                path = with_ext;
+            }
+        }
+        Ok(Some(path))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let initial_path = if !dir_str.is_empty() {
+            Path::new(&dir_str).join(&safe_name).to_string_lossy().to_string()
+        } else {
+            safe_name.clone()
+        };
+        let title_arg = format!("--title={prompt_str}");
+        let file_arg = format!("--filename={initial_path}");
+        let out = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                &title_arg,
+                &file_arg,
+            ])
+            .output()
+            .or_else(|_| Command::new("kdialog").args(["--getsavefilename", &initial_path]).output())
+            .map_err(|e| format!("无法打开保存路径选择器: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if chosen.is_empty() {
+            return Ok(None);
+        }
+        let mut path = PathBuf::from(chosen);
+        if path.extension().is_none() && !default_ext.is_empty() {
+            let with_ext = path.with_extension(&default_ext);
+            if !with_ext.exists() {
+                path = with_ext;
+            }
+        }
+        Ok(Some(path))
+    }
+}
+
+/// 在系统文件管理器中定位并高亮显示文件或打开目录
+pub fn reveal_path_in_os(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("路径不存在: {}", path.display()));
+    }
+    let display_target = strip_windows_verbatim(path);
+    #[cfg(target_os = "macos")]
+    {
+        if display_target.is_dir() {
+            return open_path_in_os(&display_target);
+        }
+        Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&display_target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if display_target.is_file() {
+            let escaped = display_target.to_string_lossy().replace('"', "");
+            Command::new("explorer")
+                .raw_arg(format!("/select,\"{escaped}\""))
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            Command::new("explorer")
+                .arg(&display_target)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if display_target.is_dir() {
+            display_target.as_path()
+        } else {
+            display_target.parent().unwrap_or(display_target.as_path())
+        };
+        open_path_in_os(dir)
     }
 }
 
@@ -708,10 +1119,16 @@ impl LocalServerState {
         let dir = self.current_data_dir();
         let sync_path = dir.join("sync-data.json");
 
-        // 防护层 4：拒绝低版本客户端静默覆盖高版本磁盘数据
-        if incoming_schema > 0 {
-            if let Ok(existing_str) = fs::read_to_string(&sync_path) {
-                if let Ok(existing_env) = serde_json::from_str::<SyncEnvelope>(&existing_str) {
+        // 防护层 4：拒绝低版本客户端静默覆盖高版本磁盘数据，同时检测工作台「模块管理」开关变更
+        let mut prev_ws_modules: Option<serde_json::Value> = None;
+        if let Ok(existing_str) = fs::read_to_string(&sync_path) {
+            if let Ok(existing_env) = serde_json::from_str::<SyncEnvelope>(&existing_str) {
+                prev_ws_modules = existing_env
+                    .payload
+                    .get("workspace_config")
+                    .and_then(|w| w.get("enabledModules"))
+                    .cloned();
+                if incoming_schema > 0 {
                     let disk_schema = if existing_env.schema_version > 0 {
                         existing_env.schema_version
                     } else {
@@ -730,6 +1147,12 @@ impl LocalServerState {
             }
         }
 
+        let next_ws_modules = payload
+            .get("workspace_config")
+            .and_then(|w| w.get("enabledModules"))
+            .cloned();
+        let ws_modules_changed = prev_ws_modules != next_ws_modules;
+
         let env = SyncEnvelope {
             updated_at: now_ms,
             schema_version: incoming_schema,
@@ -738,6 +1161,9 @@ impl LocalServerState {
         };
         let bytes = serde_json::to_vec(&env).map_err(|e| e.to_string())?;
         atomic_write_file(&dir, &sync_path, "sync-data.json.tmp", &bytes)?;
+        if ws_modules_changed {
+            self.mcp_sse_hub.broadcast_tools_list_changed();
+        }
         Ok(now_ms)
     }
 
@@ -903,6 +1329,168 @@ impl LocalServerState {
         }
     }
 
+    pub fn last_export_dir_if_exists(&self) -> Option<PathBuf> {
+        self.last_export_dir
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|p| p.is_dir())
+    }
+
+    fn set_last_export_dir(&self, dir: PathBuf) {
+        if dir.is_dir() {
+            if let Ok(mut g) = self.last_export_dir.write() {
+                *g = Some(dir);
+            }
+        }
+    }
+
+    fn record_exported_path(&self, path: &Path) {
+        if let Ok(mut set) = self.recent_exported_paths.lock() {
+            if set.len() >= 128 {
+                set.clear();
+            }
+            set.insert(path.to_path_buf());
+            if let Ok(canon) = fs::canonicalize(path) {
+                set.insert(canon);
+            }
+        }
+    }
+
+    pub fn register_export_save_path(&self, path: PathBuf) -> String {
+        let token = format!("exp-file-{}", generate_session_token());
+        if let Some(parent) = path.parent() {
+            self.set_last_export_dir(parent.to_path_buf());
+        }
+        if let Ok(mut map) = self.approved_save_files.lock() {
+            if map.len() >= 32 {
+                map.clear();
+            }
+            map.insert(token.clone(), path);
+        }
+        token
+    }
+
+    pub fn write_approved_export_file(&self, token: &str, base64_data: &str) -> Result<(PathBuf, String), String> {
+        let target = {
+            let mut map = self
+                .approved_save_files
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?;
+            map.remove(token)
+                .ok_or_else(|| "导出保存令牌无效或已过期，请重新选择保存位置".to_string())?
+        };
+        if base64_data.len() > (MAX_BODY_BYTES / 3 + 2) * 4 {
+            return Err("导出文件体积超过 64MB 限制".to_string());
+        }
+        let bytes = decode_base64(base64_data)?;
+        if bytes.len() > MAX_BODY_BYTES {
+            return Err("导出文件体积超过 64MB 限制".to_string());
+        }
+        let parent = target
+            .parent()
+            .ok_or_else(|| "无效的目标保存路径".to_string())?;
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建目标目录: {e}"))?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let tmp_name = format!(".sct-export-{}-{ts}.tmp", std::process::id());
+        if atomic_write_file(parent, &target, &tmp_name, &bytes).is_err() {
+            fs::write(&target, &bytes).map_err(|e| format!("写入导出文件失败: {e}"))?;
+        }
+        let clean = strip_windows_verbatim(&target);
+        self.set_last_export_dir(parent.to_path_buf());
+        self.record_exported_path(&clean);
+        let file_name = clean
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Ok((clean, file_name))
+    }
+
+    pub fn register_export_dir(&self, dir: PathBuf) -> String {
+        let token = format!("exp-dir-{}", generate_session_token());
+        self.set_last_export_dir(dir.clone());
+        self.record_exported_path(&dir);
+        if let Ok(mut map) = self.approved_export_dirs.lock() {
+            if map.len() >= 16 {
+                map.clear();
+            }
+            map.insert(token.clone(), dir);
+        }
+        token
+    }
+
+    pub fn release_export_dir(&self, token: &str) {
+        if let Ok(mut map) = self.approved_export_dirs.lock() {
+            map.remove(token);
+        }
+    }
+
+    pub fn write_approved_export_file_in_dir(
+        &self,
+        token: &str,
+        file_name: &str,
+        base64_data: &str,
+    ) -> Result<(PathBuf, String), String> {
+        let dir = {
+            let map = self
+                .approved_export_dirs
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?;
+            map.get(token)
+                .cloned()
+                .ok_or_else(|| "导出目录令牌无效或已过期，请重新选择保存目录".to_string())?
+        };
+        let safe_name = sanitize_export_filename(file_name);
+        if base64_data.len() > (MAX_BODY_BYTES / 3 + 2) * 4 {
+            return Err("导出文件体积超过 64MB 限制".to_string());
+        }
+        let bytes = decode_base64(base64_data)?;
+        if bytes.len() > MAX_BODY_BYTES {
+            return Err("导出文件体积超过 64MB 限制".to_string());
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("无法访问目标目录: {e}"))?;
+        let target = dir.join(&safe_name);
+        if target.parent() != Some(dir.as_path()) {
+            return Err("非法文件名".to_string());
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let tmp_name = format!(".sct-export-{}-{ts}.tmp", std::process::id());
+        if atomic_write_file(&dir, &target, &tmp_name, &bytes).is_err() {
+            fs::write(&target, &bytes).map_err(|e| format!("写入导出文件失败: {e}"))?;
+        }
+        let clean = strip_windows_verbatim(&target);
+        self.record_exported_path(&clean);
+        self.record_exported_path(&dir);
+        Ok((clean, safe_name))
+    }
+
+    pub fn reveal_exported_path(&self, raw_path: &str) -> Result<(), String> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err("路径不能为空".to_string());
+        }
+        let target = PathBuf::from(trimmed);
+        let allowed = {
+            let set = self
+                .recent_exported_paths
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?;
+            let direct = set.contains(&target);
+            let canon_match = fs::canonicalize(&target).is_ok_and(|c| set.contains(&c));
+            direct || canon_match
+        };
+        if !allowed {
+            return Err("仅允许定位本次会话通过三尺台导出的文件或目录".to_string());
+        }
+        reveal_path_in_os(&target)
+    }
+
     pub fn change_data_dir(&self, target: PathBuf, mode: &str) -> Result<serde_json::Value, String> {
         let _guard = self.io_lock.lock().map_err(|_| "lock poisoned".to_string())?;
         fs::create_dir_all(&target).map_err(|e| format!("无法创建目标目录: {e}"))?;
@@ -933,7 +1521,13 @@ impl LocalServerState {
                 let _ = fs::create_dir_all(&protected_dir);
                 let _ = fs::copy(&dst_sync, protected_dir.join(format!("pre-migrate-{ts}.json")));
             }
-            for fname in ["sync-data.json", "launch-prefs.json", "preferences.json"] {
+            for fname in [
+                "sync-data.json",
+                "launch-prefs.json",
+                "preferences.json",
+                "mcp-config.json",
+                "mcp-audit.jsonl",
+            ] {
                 let src = old_canon.join(fname);
                 if src.is_file() {
                     fs::copy(&src, target_canon.join(fname))
@@ -972,6 +1566,12 @@ impl LocalServerState {
         if let Ok(mut w) = self.data_dir.write() {
             *w = stored_target.clone();
         }
+        // 切换数据目录后断开旧 SSE 会话、重载新目录的应用锁状态并刷新运行信标
+        let next_mcp_cfg = crate::mcp::config::read_mcp_config(&stored_target);
+        self.app_lock_locked
+            .store(next_mcp_cfg.app_lock_enabled, Ordering::Release);
+        self.mcp_sse_hub.disconnect_all();
+        self.refresh_runtime_beacon();
 
         Ok(serde_json::json!({
             "ok": true,
@@ -1069,6 +1669,7 @@ impl LocalServerState {
                 *w = Some(stored_root.clone());
             }
         }
+        self.refresh_runtime_beacon();
 
         Ok(crate::archive_fs::get_archive_info(
             &stored_root,
@@ -1094,6 +1695,47 @@ impl LocalServerState {
             "defaultDataDir": self.default_data_dir.to_string_lossy().to_string(),
             "isCustomDataDir": current != self.default_data_dir
         })
+    }
+
+    pub fn is_app_locked(&self) -> bool {
+        self.app_lock_locked.load(Ordering::Acquire)
+    }
+
+    /// 同步应用锁状态至后端：
+    /// 当 explicit_disable == false 且 incoming enabled == false 时，若磁盘已开启应用锁，
+    /// 禁止未初始化的另一端（例如不同源的浏览器页面）覆盖清空现有应用锁门禁！
+    pub fn set_app_lock_state(&self, enabled: bool, locked: bool, explicit_disable: bool) -> bool {
+        let _guard = self.io_lock.lock().ok();
+        let dir = self.current_data_dir();
+        let existing = crate::mcp::config::read_mcp_config(&dir);
+        if !enabled && !explicit_disable && existing.app_lock_enabled {
+            return false;
+        }
+        self.app_lock_locked.store(enabled && locked, Ordering::Release);
+        if enabled != existing.app_lock_enabled {
+            let _ = crate::mcp::config::apply_mcp_config_patch(
+                &dir,
+                crate::mcp::config::McpConfigPatch {
+                    app_lock_enabled: Some(enabled),
+                    ..Default::default()
+                },
+            );
+        }
+        if enabled && locked {
+            self.mcp_sse_hub.disconnect_all();
+        }
+        true
+    }
+
+    pub fn refresh_runtime_beacon(&self) {
+        let data_dir = self.current_data_dir();
+        let (archive_dir, _) = self.current_archive_dir();
+        let _ = crate::mcp::config::write_runtime_beacon(
+            &self.default_data_dir,
+            self.port,
+            &data_dir,
+            &archive_dir,
+        );
     }
 }
 
@@ -1273,6 +1915,8 @@ pub fn open_system_browser(url: &str, browser_id: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if browser != "system" {
             if let Some(exe) = find_windows_browser_exe(&browser) {
                 if Command::new(exe).arg(&normalized_url).spawn().is_ok() {
@@ -1289,6 +1933,7 @@ pub fn open_system_browser(url: &str, browser_id: &str) -> Result<(), String> {
         }
         Command::new("cmd")
             .args(["/C", "start", "", &normalized_url])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1434,6 +2079,9 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     let mut host: Option<String> = None;
     let mut has_local_header = false;
     let mut provided_token: Option<String> = None;
+    let mut authorization: Option<String> = None;
+    let mut mcp_session_id: Option<String> = None;
+    let mut mcp_transport: Option<String> = None;
 
     for _ in 0..MAX_HEADERS {
         let line = match read_header_line_lossy(&mut reader) {
@@ -1453,6 +2101,9 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
                 "host" => host = Some(val.to_string()),
                 "x-sct-local" => has_local_header = val == "1",
                 "x-sct-token" => provided_token = Some(val.to_string()),
+                "authorization" => authorization = Some(val.to_string()),
+                "mcp-session-id" => mcp_session_id = Some(val.to_string()),
+                "x-sct-transport" => mcp_transport = Some(val.to_string()),
                 _ => {}
             }
         }
@@ -1466,6 +2117,43 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
     }
 
     let cors = origin.as_deref();
+
+    // ---------------- MCP Streamable HTTP Endpoint (/mcp) ----------------
+    if path_only == "/mcp" {
+        let mut mcp_body = Vec::new();
+        if content_length > 0 {
+            if content_length > MAX_BODY_BYTES {
+                write_http_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"payload too large"}}"#,
+                    cors,
+                    port,
+                    false,
+                );
+                return;
+            }
+            mcp_body.resize(content_length, 0);
+            if reader.read_exact(&mut mcp_body).is_err() {
+                return;
+            }
+        }
+        crate::mcp::http::handle_mcp_http_request(
+            stream,
+            &app,
+            &state,
+            crate::mcp::http::McpHttpRequest {
+                method,
+                origin: cors,
+                authorization: authorization.as_deref(),
+                session_id: mcp_session_id.as_deref(),
+                transport: mcp_transport.as_deref(),
+                body: &mcp_body,
+            },
+        );
+        return;
+    }
 
     if method == "OPTIONS" {
         write_http_response(&mut stream, "204 No Content", "text/plain", b"", cors, port, false);
@@ -1766,6 +2454,22 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
         return;
     }
 
+    // ---------------- MCP Management & AppLock Sync API ----------------
+    if path_only.starts_with("/__sct_api/mcp/") || path_only == "/__sct_api/applock" {
+        let resp = handle_mcp_manage_http(&app, &state, raw_target, path_only, method, &body);
+        let bytes = serde_json::to_vec(&resp).unwrap_or_default();
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
+        return;
+    }
+
+    // ---------------- Native Export Save Dialog & Reveal API ----------------
+    if path_only.starts_with("/__sct_api/export/") {
+        let resp = handle_export_http(&state, path_only, method, &body);
+        let bytes = serde_json::to_vec(&resp).unwrap_or_default();
+        write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &bytes, cors, port, false);
+        return;
+    }
+
     // ---------------- Archive Cabinet Filesystem API ----------------
     if path_only.starts_with("/__sct_api/archive/") {
         let resp: serde_json::Value = handle_archive_http(&state, path_only, method, &body);
@@ -1804,6 +2508,143 @@ fn handle_client(mut stream: TcpStream, app: AppHandle, state: LocalServerState)
         let fallback = b"<!doctype html><html><meta charset='utf-8'><body><h3>SanChiTai Local Bridge Ready</h3><p>Dev mode: please open http://localhost:9527/</p></body></html>";
         write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", fallback, cors, port, head_only);
     }
+}
+
+fn handle_export_http(
+    state: &LocalServerState,
+    path_only: &str,
+    method: &str,
+    body: &[u8],
+) -> serde_json::Value {
+    if method != "POST" {
+        return serde_json::json!({ "ok": false, "error": "method not allowed" });
+    }
+    let parsed: serde_json::Value = if body.is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
+        }
+    };
+
+    if path_only == "/__sct_api/export/pick-file" {
+        let Some(_picker_guard) = state.try_acquire_picker() else {
+            return serde_json::json!({
+                "ok": false,
+                "busy": true,
+                "error": "系统文件保存窗口已打开，请先完成或取消当前选择"
+            });
+        };
+        let suggested = parsed
+            .get("suggestedName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("export");
+        let prompt = parsed.get("prompt").and_then(|v| v.as_str());
+        let filters: Vec<ExportFileFilter> = parsed
+            .get("filters")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let default_dir = state.last_export_dir_if_exists();
+        return match pick_save_file_native(suggested, &filters, prompt, default_dir.as_deref()) {
+            Ok(Some(path)) => {
+                let clean = strip_windows_verbatim(&path);
+                let file_name = clean
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| sanitize_export_filename(suggested));
+                let path_str = clean.to_string_lossy().to_string();
+                let token = state.register_export_save_path(clean);
+                serde_json::json!({
+                    "ok": true,
+                    "cancelled": false,
+                    "token": token,
+                    "path": path_str,
+                    "fileName": file_name
+                })
+            }
+            Ok(None) => serde_json::json!({ "ok": true, "cancelled": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    if path_only == "/__sct_api/export/write-file" {
+        let token = parsed.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        let base64 = parsed.get("base64").and_then(|v| v.as_str()).unwrap_or("");
+        return match state.write_approved_export_file(token, base64) {
+            Ok((path, file_name)) => serde_json::json!({
+                "ok": true,
+                "path": path.to_string_lossy().to_string(),
+                "fileName": file_name
+            }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    if path_only == "/__sct_api/export/pick-dir" {
+        let Some(_picker_guard) = state.try_acquire_picker() else {
+            return serde_json::json!({
+                "ok": false,
+                "busy": true,
+                "error": "系统文件夹选择窗口已打开，请先完成或取消当前选择"
+            });
+        };
+        let prompt = parsed
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("选择导出保存文件夹");
+        let default_dir = state.last_export_dir_if_exists();
+        return match pick_folder_native_in_dir(prompt, default_dir.as_deref()) {
+            Ok(Some(dir_str)) => {
+                let dir_path = PathBuf::from(&dir_str);
+                let dir_name = dir_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dir_str.clone());
+                let token = state.register_export_dir(dir_path);
+                serde_json::json!({
+                    "ok": true,
+                    "cancelled": false,
+                    "token": token,
+                    "dirPath": dir_str,
+                    "dirName": dir_name
+                })
+            }
+            Ok(None) => serde_json::json!({ "ok": true, "cancelled": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    if path_only == "/__sct_api/export/write-dir-file" {
+        let token = parsed.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        let file_name = parsed.get("fileName").and_then(|v| v.as_str()).unwrap_or("");
+        let base64 = parsed.get("base64").and_then(|v| v.as_str()).unwrap_or("");
+        return match state.write_approved_export_file_in_dir(token, file_name, base64) {
+            Ok((path, saved_name)) => serde_json::json!({
+                "ok": true,
+                "path": path.to_string_lossy().to_string(),
+                "fileName": saved_name
+            }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    if path_only == "/__sct_api/export/release-dir" {
+        let token = parsed.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        state.release_export_dir(token);
+        return serde_json::json!({ "ok": true });
+    }
+
+    if path_only == "/__sct_api/export/reveal" {
+        let path = parsed.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        return match state.reveal_exported_path(path) {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        };
+    }
+
+    serde_json::json!({ "ok": false, "error": "unknown export endpoint" })
 }
 
 fn handle_archive_http(
@@ -2025,6 +2866,120 @@ fn handle_archive_http(
     }
 }
 
+fn parse_query_usize(raw_target: &str, key: &str) -> Option<usize> {
+    let query = raw_target.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return v.parse::<usize>().ok();
+            }
+        }
+    }
+    None
+}
+
+fn handle_mcp_manage_http(
+    app: &AppHandle,
+    state: &LocalServerState,
+    raw_target: &str,
+    path_only: &str,
+    method: &str,
+    body: &[u8],
+) -> serde_json::Value {
+    use tauri::Emitter;
+    let data_dir = state.current_data_dir();
+
+    if path_only == "/__sct_api/mcp/status" && method == "GET" {
+        return crate::mcp::http::build_mcp_status_json(state);
+    }
+
+    if path_only == "/__sct_api/mcp/audit" && method == "GET" {
+        let limit = parse_query_usize(raw_target, "limit").unwrap_or(120).clamp(1, 300);
+        let entries = crate::mcp::audit::read_audit_entries(&data_dir, limit);
+        return serde_json::json!({ "ok": true, "entries": entries });
+    }
+
+    if method != "POST" {
+        return serde_json::json!({ "ok": false, "error": "method not allowed" });
+    }
+
+    let v = if body.is_empty() {
+        serde_json::json!({})
+    } else {
+        match serde_json::from_slice::<serde_json::Value>(body) {
+            Ok(val) => val,
+            Err(e) => return serde_json::json!({ "ok": false, "error": e.to_string() }),
+        }
+    };
+
+    match path_only {
+        "/__sct_api/mcp/config" => {
+            let patch = serde_json::from_value::<crate::mcp::config::McpConfigPatch>(v).unwrap_or_default();
+            let _guard = state.io_lock.lock().ok();
+            match crate::mcp::config::apply_mcp_config_patch(&data_dir, patch) {
+                Ok(saved) => {
+                    drop(_guard);
+                    if !saved.enabled {
+                        state.mcp_sse_hub.disconnect_all();
+                    } else {
+                        state.mcp_sse_hub.broadcast_tools_list_changed();
+                    }
+                    let status = crate::mcp::http::build_mcp_status_json(state);
+                    let _ = app.emit("sct-mcp-event", serde_json::json!({ "kind": "config", "status": status }));
+                    status
+                }
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/mcp/rotate-token" => {
+            let _guard = state.io_lock.lock().ok();
+            match crate::mcp::config::rotate_mcp_token(&data_dir) {
+                Ok(_) => {
+                    drop(_guard);
+                    state.mcp_sse_hub.disconnect_all();
+                    let status = crate::mcp::http::build_mcp_status_json(state);
+                    let _ = app.emit("sct-mcp-event", serde_json::json!({ "kind": "config", "status": status }));
+                    status
+                }
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/mcp/audit/clear" => {
+            let _guard = state.io_lock.lock().ok();
+            match crate::mcp::audit::clear_audit_entries(&data_dir) {
+                Ok(()) => serde_json::json!({ "ok": true }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/mcp/rollback" => {
+            let key = v.get("snapshotKey").and_then(|x| x.as_str()).unwrap_or("");
+            let _guard = state.io_lock.lock().ok();
+            match crate::mcp::audit::restore_sync_data_from_snapshot(&data_dir, key) {
+                Ok(updated_at) => {
+                    let _ = app.emit(
+                        "sct-sync-updated",
+                        serde_json::json!({ "updatedAt": updated_at, "source": "mcp-rollback" }),
+                    );
+                    serde_json::json!({ "ok": true, "updatedAt": updated_at })
+                }
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            }
+        }
+        "/__sct_api/applock" => {
+            let enabled = v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            let locked = v.get("locked").and_then(|x| x.as_bool()).unwrap_or(false);
+            let explicit_disable = v.get("explicitDisable").and_then(|x| x.as_bool()).unwrap_or(false);
+            let applied = state.set_app_lock_state(enabled, locked, explicit_disable);
+            let status = crate::mcp::http::build_mcp_status_json(state);
+            if applied {
+                let _ = app.emit("sct-mcp-event", serde_json::json!({ "kind": "config", "status": status }));
+            }
+            status
+        }
+        _ => serde_json::json!({ "ok": false, "error": "unknown mcp api endpoint" }),
+    }
+}
+
 pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
     let listener = TcpListener::bind(("127.0.0.1", DEFAULT_PORT))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
@@ -2054,6 +3009,7 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
         .map(|p| PathBuf::from(p.custom_dir))
         .filter(|p| p.exists() || fs::create_dir_all(p).is_ok());
 
+    let initial_mcp_cfg = crate::mcp::config::read_mcp_config(&active_data_dir);
     let state = LocalServerState {
         port,
         session_token: generate_session_token(),
@@ -2061,9 +3017,16 @@ pub fn start_local_server(app: AppHandle) -> Result<LocalServerState, String> {
         data_dir: Arc::new(RwLock::new(active_data_dir)),
         archive_dir: Arc::new(RwLock::new(active_archive_dir)),
         approved_dirs: Arc::new(Mutex::new(HashSet::new())),
+        approved_save_files: Arc::new(Mutex::new(HashMap::new())),
+        approved_export_dirs: Arc::new(Mutex::new(HashMap::new())),
+        recent_exported_paths: Arc::new(Mutex::new(HashSet::new())),
+        last_export_dir: Arc::new(RwLock::new(None)),
         picker_busy: Arc::new(AtomicBool::new(false)),
         io_lock: Arc::new(Mutex::new(())),
+        mcp_sse_hub: crate::mcp::http::McpSseHub::default(),
+        app_lock_locked: Arc::new(AtomicBool::new(initial_mcp_cfg.app_lock_enabled)),
     };
+    state.refresh_runtime_beacon();
 
     let bg_state = state.clone();
     let active_conns = Arc::new(AtomicUsize::new(0));
@@ -2109,6 +3072,8 @@ mod tests {
         assert!(is_allowed_origin("http://127.0.0.1:19527", 19527));
         assert!(is_allowed_origin("http://localhost:19527", 19527));
         assert!(is_allowed_origin("tauri://localhost", 19527));
+        assert!(is_allowed_origin("http://tauri.localhost", 19527));
+        assert!(is_allowed_origin("https://tauri.localhost", 19527));
         assert!(!is_allowed_origin("https://evil.example", 19527));
         assert!(constant_time_eq("abc123", "abc123"));
         assert!(!constant_time_eq("abc123", "abc124"));
@@ -2164,14 +3129,101 @@ mod tests {
             data_dir: Arc::new(RwLock::new(base.clone())),
             archive_dir: Arc::new(RwLock::new(Some(arch.clone()))),
             approved_dirs: Arc::new(Mutex::new(HashSet::new())),
+            approved_save_files: Arc::new(Mutex::new(HashMap::new())),
+            approved_export_dirs: Arc::new(Mutex::new(HashMap::new())),
+            recent_exported_paths: Arc::new(Mutex::new(HashSet::new())),
+            last_export_dir: Arc::new(RwLock::new(None)),
             picker_busy: Arc::new(AtomicBool::new(false)),
             io_lock: Arc::new(Mutex::new(())),
+            mcp_sse_hub: crate::mcp::http::McpSseHub::default(),
+            app_lock_locked: Arc::new(AtomicBool::new(false)),
         };
 
         // Pass an equivalent non-canonical path with "./"
         let equiv = arch.join(".");
         state.set_archive_root(Some(equiv), "set", true).expect("set root");
         assert_eq!(fs::read(&sample).unwrap(), b"do not truncate me");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn native_export_tokens_filename_sanitization_and_reveal_whitelist() {
+        assert_eq!(sanitize_export_filename("正常文件.xlsx"), "正常文件.xlsx");
+        assert_eq!(sanitize_export_filename("../../etc/passwd"), "....etcpasswd");
+        assert_eq!(sanitize_export_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_export_filename("   ...  "), "export");
+
+        let filters = vec![ExportFileFilter {
+            description: "Excel".to_string(),
+            extensions: vec![".XLSX".to_string()],
+        }];
+        assert_eq!(extract_default_ext("foo.csv", &filters), "xlsx");
+        assert_eq!(extract_default_ext("foo.sctpack", &[]), "sctpack");
+        assert_eq!(
+            build_windows_save_filter(&filters, "xlsx"),
+            "Excel (*.xlsx)|*.xlsx|所有文件 (*.*)|*.*"
+        );
+        assert_eq!(
+            build_windows_save_filter(&[], "sctpack"),
+            "SCTPACK 文件 (*.sctpack)|*.sctpack|所有文件 (*.*)|*.*"
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "sct-export-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let state = LocalServerState {
+            port: 19527,
+            session_token: "test-token".to_string(),
+            default_data_dir: base.clone(),
+            data_dir: Arc::new(RwLock::new(base.clone())),
+            archive_dir: Arc::new(RwLock::new(None)),
+            approved_dirs: Arc::new(Mutex::new(HashSet::new())),
+            approved_save_files: Arc::new(Mutex::new(HashMap::new())),
+            approved_export_dirs: Arc::new(Mutex::new(HashMap::new())),
+            recent_exported_paths: Arc::new(Mutex::new(HashSet::new())),
+            last_export_dir: Arc::new(RwLock::new(None)),
+            picker_busy: Arc::new(AtomicBool::new(false)),
+            io_lock: Arc::new(Mutex::new(())),
+            mcp_sse_hub: crate::mcp::http::McpSseHub::default(),
+            app_lock_locked: Arc::new(AtomicBool::new(false)),
+        };
+
+        // 1. Single-file save token is one-time-use and remembers last_export_dir
+        let target_file = base.join("out").join("report.txt");
+        let tok = state.register_export_save_path(target_file.clone());
+        let b64 = "aGVsbG8="; // "hello"
+        let (saved_path, saved_name) = state.write_approved_export_file(&tok, b64).expect("write ok");
+        assert_eq!(saved_name, "report.txt");
+        assert_eq!(fs::read(&saved_path).unwrap(), b"hello");
+        assert_eq!(state.last_export_dir_if_exists(), Some(base.join("out")));
+        // Token cannot be reused
+        assert!(state.write_approved_export_file(&tok, b64).is_err());
+
+        // 2. Directory export token writes multiple files inside dir and rejects after release
+        let batch_dir = base.join("batch");
+        fs::create_dir_all(&batch_dir).unwrap();
+        let dtok = state.register_export_dir(batch_dir.clone());
+        let (p1, n1) = state
+            .write_approved_export_file_in_dir(&dtok, "../escape/cover.png", b64)
+            .expect("batch write");
+        assert_eq!(p1.parent(), Some(batch_dir.as_path()));
+        assert_eq!(n1, "..escapecover.png");
+        assert_eq!(fs::read(&p1).unwrap(), b"hello");
+        state.release_export_dir(&dtok);
+        assert!(state.write_approved_export_file_in_dir(&dtok, "inner.png", b64).is_err());
+
+        // 3. Unapproved path cannot be revealed via reveal_exported_path
+        let unapproved = base.join("secret.txt");
+        fs::write(&unapproved, b"secret").unwrap();
+        assert!(state.reveal_exported_path(&unapproved.to_string_lossy()).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

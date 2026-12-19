@@ -14,7 +14,7 @@ function handleConfirmLock() {
     return;
   }
   appLock.lock();
-  void router.push('/settings');
+  void router.push('/settings?tab=security');
 }
 </script>
 

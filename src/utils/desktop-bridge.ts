@@ -181,8 +181,31 @@ const switching = ref(false);
 
 let lastSyncedAt = 0;
 let isApplyingRemote = false;
+let applyCooldownTimer: ReturnType<typeof setTimeout> | null = null;
 let initialized = false;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
+let syncQueue: Promise<unknown> = Promise.resolve();
+let remotePullQueued = false;
+
+export function getLastSyncedAt(): number {
+  return lastSyncedAt;
+}
+
+function clearPendingPush() {
+  if (pushTimer) {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+}
+
+function enqueueSync<T>(task: () => Promise<T>): Promise<T> {
+  const run = syncQueue.then(task, task);
+  syncQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 async function fetchJsonWithTimeout<T>(url: string, init?: RequestInit, timeoutMs = 1500): Promise<T | null> {
   const controller = new AbortController();
@@ -220,98 +243,111 @@ function applyBridgeInfo(info: BridgeInfoResponse) {
   }
 }
 
-/** 从本机同步文件拉取最新数据（桌面端走原生 IPC，浏览器端走同源 HTTP） */
+/** 从本机同步文件拉取最新数据（桌面端走原生 IPC，浏览器端走同源 HTTP；串行队列防与 push 并发竞态） */
 export async function pullFromBridge(force = false): Promise<boolean> {
-  const tauri = getTauriInternals();
-  if ((!tauri && !bridgeUrl.value) || isApplyingRemote) return false;
-  syncing.value = true;
-  try {
-    let env: SyncEnvelopeResponse | null = null;
-    if (tauri && runtimeMode.value === 'tauri-desktop') {
-      env = await tauri.invoke<SyncEnvelopeResponse>('pull_sync_data').catch(() => null);
-    } else if (bridgeUrl.value) {
-      env = await fetchJsonWithTimeout<SyncEnvelopeResponse>(`${bridgeUrl.value}/__sct_api/data`, undefined, 2500);
-    }
-
-    if (!env || !env.payload || typeof env.updated_at !== 'number') {
-      return false;
-    }
-
-    const diskSchema = env.schema_version || env.payload.schemaVersion || 0;
-    if (diskSchema > CURRENT_SCHEMA_VERSION) {
-      diskNewerSchemaWarning.value = `检测到本机数据目录的数据版本（Schema v${diskSchema}）高于当前程序支持版本（v${CURRENT_SCHEMA_VERSION}），已暂停自动覆写以防数据损坏，请升级三尺台后再操作。`;
-      return false;
-    }
-    diskNewerSchemaWarning.value = null;
-
-    if ((force || env.updated_at > lastSyncedAt) && Array.isArray(env.payload.members)) {
-      isApplyingRemote = true;
-      try {
-        await replaceDataFromSync(env.payload);
-        lastSyncedAt = env.updated_at;
-        return true;
-      } finally {
-        setTimeout(() => {
-          isApplyingRemote = false;
-        }, 450);
-      }
-    }
-    return false;
-  } finally {
-    syncing.value = false;
+  if (force) {
+    clearPendingPush();
   }
+  return enqueueSync(async () => {
+    const tauri = getTauriInternals();
+    if (!tauri && !bridgeUrl.value) return false;
+    syncing.value = true;
+    try {
+      let env: SyncEnvelopeResponse | null = null;
+      if (tauri && runtimeMode.value === 'tauri-desktop') {
+        env = await tauri.invoke<SyncEnvelopeResponse>('pull_sync_data').catch(() => null);
+      } else if (bridgeUrl.value) {
+        env = await fetchJsonWithTimeout<SyncEnvelopeResponse>(`${bridgeUrl.value}/__sct_api/data`, undefined, 2500);
+      }
+
+      if (!env || !env.payload || typeof env.updated_at !== 'number') {
+        return false;
+      }
+
+      const diskSchema = env.schema_version || env.payload.schemaVersion || 0;
+      if (diskSchema > CURRENT_SCHEMA_VERSION) {
+        diskNewerSchemaWarning.value = `检测到本机数据目录的数据版本（Schema v${diskSchema}）高于当前程序支持版本（v${CURRENT_SCHEMA_VERSION}），已暂停自动覆写以防数据损坏，请升级三尺台后再操作。`;
+        return false;
+      }
+      diskNewerSchemaWarning.value = null;
+
+      if ((force || env.updated_at > lastSyncedAt) && Array.isArray(env.payload.members)) {
+        clearPendingPush();
+        if (applyCooldownTimer) {
+          clearTimeout(applyCooldownTimer);
+          applyCooldownTimer = null;
+        }
+        isApplyingRemote = true;
+        try {
+          await replaceDataFromSync(env.payload);
+          lastSyncedAt = env.updated_at;
+          return true;
+        } finally {
+          applyCooldownTimer = setTimeout(() => {
+            applyCooldownTimer = null;
+            isApplyingRemote = false;
+          }, 450);
+        }
+      }
+      return false;
+    } finally {
+      syncing.value = false;
+    }
+  });
 }
 
-/** 将当前 IndexedDB 快照推送至本机持久化文件 */
-export async function pushToBridge(): Promise<boolean> {
-  const tauri = getTauriInternals();
-  if ((!tauri && !bridgeUrl.value) || isApplyingRemote || diskNewerSchemaWarning.value) return false;
-  syncing.value = true;
-  try {
-    const shape = await exportBackup();
-    if (tauri && runtimeMode.value === 'tauri-desktop') {
-      try {
-        const updatedAt = await tauri.invoke<number>('push_sync_data', { payload: shape });
-        if (typeof updatedAt === 'number') {
-          lastSyncedAt = updatedAt;
-          void pushPersonalPrefsToDisk();
-          return true;
-        }
-      } catch (err) {
-        const msg = String(err);
-        if (msg.includes('disk_newer_schema')) {
-          diskNewerSchemaWarning.value = msg.replace(/^.*disk_newer_schema:/, '');
-          window.$message?.warning(diskNewerSchemaWarning.value, { duration: 6000 });
+/** 将当前 IndexedDB 快照推送至本机持久化文件（与 pull 共享串行队列，避免覆盖 MCP/外部新写入） */
+export async function pushToBridge(force = false): Promise<boolean> {
+  return enqueueSync(async () => {
+    const tauri = getTauriInternals();
+    if ((!tauri && !bridgeUrl.value) || (!force && isApplyingRemote) || diskNewerSchemaWarning.value) return false;
+    syncing.value = true;
+    try {
+      const shape = await exportBackup();
+      if (tauri && runtimeMode.value === 'tauri-desktop') {
+        try {
+          const updatedAt = await tauri.invoke<number>('push_sync_data', { payload: shape });
+          if (typeof updatedAt === 'number') {
+            lastSyncedAt = updatedAt;
+            void pushPersonalPrefsToDisk();
+            return true;
+          }
+        } catch (err) {
+          const msg = String(err);
+          if (msg.includes('disk_newer_schema')) {
+            diskNewerSchemaWarning.value = msg.replace(/^.*disk_newer_schema:/, '');
+            window.$message?.warning(diskNewerSchemaWarning.value, { duration: 6000 });
+          }
+          return false;
         }
         return false;
       }
-      return false;
-    }
 
-    if (bridgeUrl.value) {
-      const res = await fetchJsonWithTimeout<{ ok: boolean; updated_at?: number; error?: string }>(
-        `${bridgeUrl.value}/__sct_api/data`,
-        {
-          method: 'POST',
-          headers: LOCAL_POST_HEADERS,
-          body: JSON.stringify(shape)
-        },
-        4000
-      );
-      if (res?.ok && typeof res.updated_at === 'number') {
-        lastSyncedAt = res.updated_at;
-        void pushPersonalPrefsToDisk();
-        return true;
+      if (bridgeUrl.value) {
+        const res = await fetchJsonWithTimeout<{ ok: boolean; updated_at?: number; error?: string }>(
+          `${bridgeUrl.value}/__sct_api/data`,
+          {
+            method: 'POST',
+            headers: LOCAL_POST_HEADERS,
+            body: JSON.stringify(shape)
+          },
+          4000
+        );
+        if (res?.ok && typeof res.updated_at === 'number') {
+          lastSyncedAt = res.updated_at;
+          void pushPersonalPrefsToDisk();
+          return true;
+        }
+        if (res?.error?.includes('disk_newer_schema')) {
+          diskNewerSchemaWarning.value = res.error.replace(/^.*disk_newer_schema:/, '');
+          window.$message?.warning(diskNewerSchemaWarning.value, { duration: 6000 });
+        }
       }
-      if (res?.error?.includes('disk_newer_schema')) {
-        diskNewerSchemaWarning.value = res.error.replace(/^.*disk_newer_schema:/, '');
-        window.$message?.warning(diskNewerSchemaWarning.value, { duration: 6000 });
-      }
+      return false;
+    } finally {
+      syncing.value = false;
     }
-    return false;
-  } finally {
-    syncing.value = false;
-  }
+  });
 }
 
 /** 将个人偏好同步落盘到数据目录 preferences.json */
@@ -455,6 +491,7 @@ export async function changeDataDir(
       return { ok: false, error: res?.error || '切换数据目录失败' };
     }
     if (mode === 'load_existing') {
+      clearPendingPush();
       lastSyncedAt = 0;
       await pullFromBridge(true);
       await pullPersonalPrefsFromDisk();
@@ -679,6 +716,17 @@ export async function initDesktopBridge(): Promise<void> {
     window.addEventListener('focus', onVisibilityOrFocus);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
     window.addEventListener('pagehide', onPageHide);
+
+    if (runtimeMode.value === 'tauri-desktop') {
+      void listenTauriEvent<{ updatedAt?: number; source?: string }>('sct-sync-updated', () => {
+        // 连续 MCP 写入合并排队：确保 450ms 冷却期内的新写入不会被丢弃
+        if (remotePullQueued) return;
+        remotePullQueued = true;
+        void pullFromBridge(true).finally(() => {
+          remotePullQueued = false;
+        });
+      });
+    }
   }
 }
 
@@ -846,6 +894,7 @@ export function useDesktopBridge() {
     applyCloseAction,
     pushToBridge,
     pullFromBridge,
+    getLastSyncedAt,
     refreshDataDirInfo,
     pickDataDir,
     changeDataDir,

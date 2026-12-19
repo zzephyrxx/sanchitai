@@ -4,9 +4,10 @@
  * 2. 自定义平滑拖拽列宽（起拖读取 <th> 真实像素宽度防跳变，释放拦截捕获阶段 click 彻底避免误触排序）
  * 3. 支持一键重置列宽与列顺序
  */
-import { computed, h, onUnmounted, ref, watch } from 'vue';
+import { computed, h, onUnmounted, ref } from 'vue';
 import type { ComputedRef, Ref, VNodeChild } from 'vue';
 import type { DataTableColumn, DataTableColumns } from 'naive-ui';
+import { animateNumericSnap, applyElasticBounds, clampBounds, isOutOfBounds } from '@/utils/elastic-resize';
 
 export interface TableLayoutState {
   order: string[];
@@ -82,8 +83,6 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
     }
   }
 
-  watch([colOrder, colWidths], persistState, { deep: true });
-
   const hasCustomLayout = computed(() => {
     const hasCustomWidth = Object.keys(colWidths.value).length > 0;
     const baseKeys = colOrder.value.filter(k => options.defaultOrder.includes(k));
@@ -92,7 +91,26 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
     return hasCustomWidth || hasCustomOrder;
   });
 
+  // ---------------- 列宽拖拽（防跳变 + 弹性阻尼回弹 + 防误触排序） ----------------
+  let activeCleanup: ((commit?: boolean) => void) | null = null;
+  let cancelSnapAnim: (() => void) | null = null;
+  let pendingSnapCommit: (() => void) | null = null;
+
+  function settlePendingSnap(commit: boolean) {
+    if (cancelSnapAnim) {
+      cancelSnapAnim();
+      cancelSnapAnim = null;
+    }
+    const commitFn = pendingSnapCommit;
+    pendingSnapCommit = null;
+    if (commit && commitFn) {
+      commitFn();
+    }
+  }
+
   function resetLayout() {
+    if (activeCleanup) activeCleanup(false);
+    settlePendingSnap(false);
     colOrder.value = [...options.defaultOrder];
     colWidths.value = {};
     try {
@@ -102,13 +120,12 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
     }
   }
 
-  // ---------------- 列宽拖拽（防跳变 + 防误触排序） ----------------
-  let activeCleanup: (() => void) | null = null;
-
   function startResize(e: MouseEvent, key: string, defaultWidth: number, minWidth: number) {
+    if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
-    if (activeCleanup) activeCleanup();
+    if (activeCleanup) activeCleanup(true);
+    settlePendingSnap(true);
 
     const handleEl = e.currentTarget as HTMLElement | null;
     const thEl = handleEl?.closest('th');
@@ -127,12 +144,51 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
 
     const onMove = (ev: MouseEvent) => {
       const delta = ev.clientX - startX;
-      const nextW = Math.max(minWidth, Math.min(800, Math.round(startW + delta)));
+      const nextW = applyElasticBounds(startW + delta, minWidth, 800, 24);
       colWidths.value = { ...colWidths.value, [key]: nextW };
     };
 
+    let onUpRef: () => void = () => {};
+    const cleanup = (commit = false) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUpRef);
+      window.removeEventListener('blur', onUpRef);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      resizingKey.value = null;
+      activeCleanup = null;
+      if (commit) {
+        const clampedW = clampBounds(colWidths.value[key] ?? startW, minWidth, 800);
+        colWidths.value = { ...colWidths.value, [key]: clampedW };
+        persistState();
+      }
+    };
+
     const onUp = () => {
-      cleanup();
+      const currentW = colWidths.value[key] ?? startW;
+      cleanup(false);
+      if (isOutOfBounds(currentW, minWidth, 800)) {
+        const targetW = clampBounds(currentW, minWidth, 800);
+        pendingSnapCommit = () => {
+          colWidths.value = { ...colWidths.value, [key]: targetW };
+          persistState();
+        };
+        cancelSnapAnim = animateNumericSnap(
+          currentW,
+          targetW,
+          val => {
+            colWidths.value = { ...colWidths.value, [key]: val };
+          },
+          () => {
+            cancelSnapAnim = null;
+            pendingSnapCommit = null;
+            colWidths.value = { ...colWidths.value, [key]: targetW };
+            persistState();
+          }
+        );
+      } else {
+        persistState();
+      }
       // 在捕获阶段仅拦截落在表头 <th> 内的 click，既杜绝误触排序又不吞掉工具栏按钮点击
       const suppressClick = (clickEvent: MouseEvent) => {
         const target = clickEvent.target as HTMLElement | null;
@@ -147,22 +203,16 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
       }, 220);
     };
 
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      document.body.style.cursor = prevCursor;
-      document.body.style.userSelect = prevSelect;
-      resizingKey.value = null;
-      activeCleanup = null;
-    };
-
+    onUpRef = onUp;
     activeCleanup = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   }
 
   onUnmounted(() => {
-    if (activeCleanup) activeCleanup();
+    if (activeCleanup) activeCleanup(true);
+    settlePendingSnap(true);
   });
 
   // ---------------- 列顺序拖拽 ----------------
@@ -183,6 +233,7 @@ export function useTableColumnLayout<T>(options: TableLayoutOptions<T>) {
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
     colOrder.value = next;
+    persistState();
   }
 
   const columns = computed<DataTableColumns<T>>(() => {

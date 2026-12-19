@@ -22,12 +22,12 @@ type NumberBool = 0 | 1;
 const icon = computed(() => {
   const icons: Record<NumberBool, Record<NumberBool, string>> = {
     0: {
-      0: 'line-md:menu-fold-left',
-      1: 'line-md:menu-fold-right'
+      0: 'lucide:panel-left-close',
+      1: 'lucide:panel-left-open'
     },
     1: {
-      0: 'ph-caret-double-left-bold',
-      1: 'ph-caret-double-right-bold'
+      0: 'lucide:chevrons-left',
+      1: 'lucide:chevrons-right'
     }
   };
 

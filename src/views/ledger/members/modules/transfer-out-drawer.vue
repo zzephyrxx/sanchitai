@@ -8,6 +8,7 @@
  */
 import { computed, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
+import { notifyExportSaved } from '@/utils/save-file';
 import { buildSelfPickupApplicationText, downloadTextAsDoc } from '@/utils/transfer';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -220,8 +221,8 @@ async function exportSelfPickupDoc() {
     transfer: draftTransfer
   });
   const res = await downloadTextAsDoc(`${member.value.name}_党员档案自提申请书.docx`, '党员档案自提申请书', content);
-  if (res === 'saved') {
-    window.$message?.success('《党员档案自提申请书》已导出');
+  if (res.status === 'saved') {
+    notifyExportSaved(res, '《党员档案自提申请书》已导出');
   }
 }
 </script>

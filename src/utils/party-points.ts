@@ -10,6 +10,8 @@ import { buildUni6040Scheme } from '@/constants/party-points';
 import { esc } from '@/utils/print';
 import { formatIdCardForExport, privacyModeFileSuffix } from '@/utils/privacy-export';
 import { expandRecurrence } from '@/utils/recurrence';
+import { saveFileWithPicker } from '@/utils/save-file';
+import type { SaveFileResult } from '@/utils/save-file';
 
 export interface DimensionScoreDetail {
   id: string;
@@ -470,8 +472,7 @@ export async function exportBranchPointsExcel(opts: {
   memberMap: ReadonlyMap<string, Sct.Member>;
   privacyMode?: Sct.ExportPrivacyMode;
   target?: 'external' | 'archive';
-}): Promise<'saved' | 'cancelled'> {
-  const XLSX = await import('xlsx');
+}): Promise<SaveFileResult> {
   const privacyMode = opts.privacyMode ?? 'masked';
   const dimMap = new Map(opts.scheme.dimensions.map(d => [d.id, d]));
 
@@ -526,21 +527,24 @@ export async function exportBranchPointsExcel(opts: {
     };
   });
 
-  const wb = XLSX.utils.book_new();
-  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
-  XLSX.utils.book_append_sheet(wb, wsSummary, '支部积分汇总表');
+  const buildBlob = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+    XLSX.utils.book_append_sheet(wb, wsSummary, '支部积分汇总表');
 
-  const wsDetail = XLSX.utils.json_to_sheet(
-    detailRows.length
-      ? detailRows
-      : [{ 序号: '', 年度: opts.year, 活动时间: '', 党员姓名: '暂无明细记录', 所属子项: '', 分值: '' }]
-  );
-  XLSX.utils.book_append_sheet(wb, wsDetail, '全员积分明细流水');
+    const wsDetail = XLSX.utils.json_to_sheet(
+      detailRows.length
+        ? detailRows
+        : [{ 序号: '', 年度: opts.year, 活动时间: '', 党员姓名: '暂无明细记录', 所属子项: '', 分值: '' }]
+    );
+    XLSX.utils.book_append_sheet(wb, wsDetail, '全员积分明细流水');
 
-  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
-  const blob = new Blob([buf], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  });
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+    return new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+  };
 
   const suggestedName = `${opts.branchName}_${opts.year}年度党员积分记录表${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
   const types = [
@@ -554,19 +558,17 @@ export async function exportBranchPointsExcel(opts: {
   if (opts.target === 'archive') {
     const { promptSaveToArchive } = await import('@/utils/archive-bus');
     const res = await promptSaveToArchive({
-      blobOrFactory: blob,
+      blobOrFactory: buildBlob,
       suggestedName,
       types,
       sourceModule: 'points',
       sourceLabel: `${opts.year}年度党员积分记录表`,
       defaultTags: ['党员积分']
     });
-    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+    return res.status === 'cancelled' ? { status: 'cancelled' } : { status: 'saved', fileName: res.fileName };
   }
 
-  const { saveFileWithPicker } = await import('@/utils/save-file');
-  const res = await saveFileWithPicker(blob, { suggestedName, types });
-  return res.status === 'saved' ? 'saved' : 'cancelled';
+  return saveFileWithPicker(buildBlob, { suggestedName, types });
 }
 
 /** 生成 60+40 分桶制可打印公示版 HTML */

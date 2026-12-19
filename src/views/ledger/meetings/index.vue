@@ -3,7 +3,7 @@ import { computed, h, reactive, ref } from 'vue';
 import { NButton, NDatePicker, NTag } from 'naive-ui';
 import dayjs from 'dayjs';
 import { promptSaveToArchive } from '@/utils/archive-bus';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { generateSemesterDrafts, draftToEvent } from '@/utils/schedule-gen';
 import type { GenDraftEvent, GenParams } from '@/utils/schedule-gen';
 import { useWorkDataStore } from '@/store/modules/work-data';
@@ -246,12 +246,16 @@ function buildScheduleCsvBlob(): Blob {
 }
 
 async function exportSchedule() {
-  const res = await saveFileWithPicker(buildScheduleCsvBlob(), {
-    suggestedName: `三会一课安排表_${activePeriod.value.label}.csv`,
-    types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
-  });
-  if (res.status === 'saved') {
-    window.$message?.success('学期安排表已导出（CSV，Excel/Word 可打开）');
+  try {
+    const res = await saveFileWithPicker(() => buildScheduleCsvBlob(), {
+      suggestedName: `三会一课安排表_${activePeriod.value.label}.csv`,
+      types: [{ description: 'CSV 表格文件', mime: 'text/csv', extensions: ['.csv'] }]
+    });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, '学期安排表已导出', 'CSV 格式，Excel / Word 可直接打开');
+    }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
   }
 }
 
