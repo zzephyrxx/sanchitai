@@ -25,7 +25,7 @@ import {
   normalizeWorkspaceConfig,
   persistWorkspaceConfigSync
 } from '@/constants/workspace-presets';
-import { DEFAULT_ARCHIVE_TEMPLATE_CONFIG, normalizeArchiveTemplateConfig } from '@/utils/archive-templates';
+import { normalizeArchiveTemplateConfig } from '@/utils/archive-templates';
 import { formatMemberCode, generateNextMemberCode, getBranchAbbreviation } from '@/utils/member-code';
 import type { DuplicateStrategy, ImportPreviewRow } from '@/utils/member-import';
 import { computeDefaultFullDate, normalizeMemberRecord } from '@/utils/member-status';
@@ -252,14 +252,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
 
   function archiveLinkByPath(relPath: string): Sct.ArchiveFileLink | undefined {
     return archiveLinkByPathMap.value.get(relPath);
-  }
-
-  function archiveLinksForSource(sourceModule: Sct.ArchiveSourceModule, sourceId?: string): Sct.ArchiveFileLink[] {
-    return archiveLinks.value.filter(item => {
-      if (item.sourceModule !== sourceModule) return false;
-      if (sourceId && item.sourceId !== sourceId) return false;
-      return true;
-    });
   }
 
   // ---------------- 生命周期派生名单 ----------------
@@ -1028,32 +1020,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     window.$message?.success(`${member.name} 已流转到「${targetStage}」`);
   }
 
-  /** 流转到下一阶段 */
-  async function advanceStage(memberId: string) {
-    const member = memberOf(memberId);
-    if (!member) return;
-    const stage = devStages.value.find(d => d.member_id === memberId);
-    const order: string[] = ['申请人', '入党积极分子', '发展对象', '预备党员', '正式党员'];
-    const cur = stage?.stage ?? member.type;
-    const idx = order.indexOf(cur);
-    if (idx < 0 || idx >= order.length - 1) {
-      window.$message?.warning('已是最终阶段');
-      return;
-    }
-    await moveStageTo(memberId, order[idx + 1]);
-  }
-
-  /** 更新发展台账字段（节点推进等；变更材料时自动重算 next_node） */
-  async function updateDevStage(memberId: string, patch: Partial<Sct.DevStage>) {
-    const existing = devStages.value.find(d => d.member_id === memberId) ?? (await db.devStages.get(memberId));
-    const finalPatch: Partial<Sct.DevStage> = { ...patch };
-    if (patch.materials && existing && patch.next_node === undefined) {
-      const targetStage = patch.stage ?? existing.stage;
-      finalPatch.next_node = computeNextDevNode(targetStage, patch.materials);
-    }
-    await guardWrite(db.devStages.update(memberId, plain(finalPatch)), '发展台账');
-  }
-
   /** 更新或补录任意阶段节点的某项发展材料（支持归档日期为「无」/空字符串，自动重算下一步待办） */
   async function upsertStageMaterial(
     memberId: string,
@@ -1264,7 +1230,11 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
   }
 
   // ---------------- 工作台模块开关与自定义字段配置（事务读写防并发覆盖） ----------------
-  async function updateWorkspaceConfig(patch: Partial<Sct.WorkspaceConfig>) {
+  async function updateWorkspaceConfig(
+    patch: Omit<Partial<Sct.WorkspaceConfig>, 'enabledModules'> & {
+      enabledModules?: Partial<Record<Sct.OptionalModuleKey, boolean>>;
+    }
+  ) {
     let next!: Sct.WorkspaceConfig;
     await guardWrite(
       db.transaction('rw', [db.meta], async () => {
@@ -1934,88 +1904,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     );
   }
 
-  // ---------------- 自定义青年委员槽位（支持 0..N 个，仅限正式党员） ----------------
-  async function saveYouthSlots(slots: Sct.YouthCommitteeSlot[]) {
-    await guardWrite(db.meta.put({ key: 'youth-committee-slots', value: plain(slots) }), '青年委员配置');
-  }
-
-  async function addYouthCommitteeSlot(title = '青年委员', duty = '联系青年团员 · 组织文体实践与推优入党') {
-    const cleanTitle = title.trim() || '青年委员';
-    const nextSlot: Sct.YouthCommitteeSlot = {
-      id: `youth-${nanoid(6)}`,
-      title: cleanTitle,
-      duty: duty.trim() || '联系青年团员 · 组织文体实践与推优入党',
-      member_id: null
-    };
-    await saveYouthSlots([...youthCommitteeSlots.value, nextSlot]);
-    return nextSlot.id;
-  }
-
-  async function updateYouthCommitteeSlot(slotId: string, patch: { title?: string; duty?: string }) {
-    const existing = youthCommitteeSlots.value.find(s => s.id === slotId);
-    if (!existing) return;
-    const nextTitle = patch.title !== undefined ? patch.title.trim() || '青年委员' : existing.title;
-    const nextDuty = patch.duty !== undefined ? patch.duty.trim() : existing.duty;
-    const nextSlots = youthCommitteeSlots.value.map(s =>
-      s.id === slotId ? { ...s, title: nextTitle, duty: nextDuty } : s
-    );
-    await guardWrite(
-      db.transaction('rw', [db.members, db.meta], async () => {
-        await db.meta.put({ key: 'youth-committee-slots', value: plain(nextSlots) });
-        if (existing.member_id && nextTitle !== existing.title) {
-          await db.members.update(existing.member_id, { role: nextTitle });
-        }
-      }),
-      '更新青年委员岗位'
-    );
-  }
-
-  async function assignYouthCommitteeMember(slotId: string, memberId: string | null) {
-    const targetSlot = youthCommitteeSlots.value.find(s => s.id === slotId);
-    if (!targetSlot) return;
-    if (memberId) {
-      const m = memberOf(memberId);
-      if (m && m.type !== '正式党员') {
-        window.$message?.warning('仅正式党员具有被选举权，预备党员等不能担任支委职务');
-        return;
-      }
-    }
-    await guardWrite(
-      db.transaction('rw', [db.members, db.meta], async () => {
-        // 清理原占据该槽位成员的职务
-        if (targetSlot.member_id && targetSlot.member_id !== memberId) {
-          await db.members.update(targetSlot.member_id, { role: '' });
-        }
-        // 如果该成员此前担任其他青年委员槽位，先从旧槽位移除
-        const nextSlots = youthCommitteeSlots.value.map(s => {
-          if (s.id === slotId) return { ...s, member_id: memberId };
-          if (memberId && s.member_id === memberId) return { ...s, member_id: null };
-          return s;
-        });
-        await db.meta.put({ key: 'youth-committee-slots', value: plain(nextSlots) });
-        if (memberId) {
-          await db.members.update(memberId, { role: targetSlot.title });
-        }
-      }),
-      '指派青年委员'
-    );
-  }
-
-  async function removeYouthCommitteeSlot(slotId: string) {
-    const targetSlot = youthCommitteeSlots.value.find(s => s.id === slotId);
-    if (!targetSlot) return;
-    await guardWrite(
-      db.transaction('rw', [db.members, db.meta], async () => {
-        if (targetSlot.member_id) {
-          await db.members.update(targetSlot.member_id, { role: '' });
-        }
-        const nextSlots = youthCommitteeSlots.value.filter(s => s.id !== slotId);
-        await db.meta.put({ key: 'youth-committee-slots', value: plain(nextSlots) });
-      }),
-      '移除青年委员岗位'
-    );
-  }
-
   // ---------------- 台历「本月必办」模板 ----------------
 
   async function saveMonthlyTaskTemplates(templates: Sct.MonthlyTaskTemplate[]) {
@@ -2033,13 +1921,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
   async function saveArchiveTemplateConfig(config: Sct.ArchiveTemplateConfig) {
     const normalized = normalizeArchiveTemplateConfig(config);
     await guardWrite(db.meta.put({ key: 'archive-template-config', value: plain(normalized) }), '档案柜目录模板');
-  }
-
-  async function resetArchiveTemplateConfig() {
-    await guardWrite(
-      db.meta.put({ key: 'archive-template-config', value: plain(DEFAULT_ARCHIVE_TEMPLATE_CONFIG) }),
-      '恢复档案柜默认模板'
-    );
   }
 
   async function upsertArchiveLink(
@@ -2208,7 +2089,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     pointRules,
     activePointScheme,
     partyGroupNames,
-    youthCommitteeSlots,
     committeeSlots,
     monthlyTaskTemplates,
     archiveTemplateConfig,
@@ -2219,21 +2099,17 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     saveMonthlyTaskTemplates,
     resetMonthlyTaskTemplates,
     saveArchiveTemplateConfig,
-    resetArchiveTemplateConfig,
     toggleArchivePinnedFolder,
     upsertArchiveLink,
     removeArchiveLinksByPaths,
     remapArchiveLinkPaths,
     archiveLinkByPath,
-    archiveLinksForSource,
     memberMonthlyFee,
     attendanceOfEvent,
     initAttendance,
     setAttendance,
     attendanceRate,
-    advanceStage,
     moveStageTo,
-    updateDevStage,
     upsertStageMaterial,
     batchArchiveStageMaterials,
     addTalk,
@@ -2251,9 +2127,7 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     savePointRules,
     resetPointRules,
     bulkAddPointRecords,
-    canHardDeleteMember,
     initiateTransferOut,
-    updateTransferRecord,
     completeTransferOut,
     cancelTransferOut,
     batchInitiateTransferOut,
@@ -2277,10 +2151,6 @@ export const useWorkDataStore = defineStore(SetupStoreId.WorkData, () => {
     saveCommitteeSlot,
     clearCommitteeSlotMember,
     removeCommitteeSlot,
-    addYouthCommitteeSlot,
-    updateYouthCommitteeSlot,
-    assignYouthCommitteeMember,
-    removeYouthCommitteeSlot,
     memberById,
     memberName,
     memberOf,

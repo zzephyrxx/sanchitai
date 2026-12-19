@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import Clipboard from 'clipboard';
 import { $t } from '@/locales';
 import { useThemeStore } from '@/store/modules/theme';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -12,24 +10,34 @@ defineOptions({
 const themeStore = useThemeStore();
 const { bi } = useSctI18n();
 
-const domRef = ref<HTMLElement | null>(null);
-
-function initClipboard() {
-  if (!domRef.value) return;
-
-  const clipboard = new Clipboard(domRef.value);
-
-  clipboard.on('success', () => {
-    window.$message?.success($t('theme.configOperation.copySuccessMsg'));
-  });
-}
-
 function getClipboardText() {
   const reg = /"\w+":/g;
 
   const json = themeStore.settingsJson;
 
   return json.replace(reg, match => match.replace(/"/g, ''));
+}
+
+async function handleCopyConfig() {
+  const text = getClipboardText();
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    window.$message?.success($t('theme.configOperation.copySuccessMsg'));
+  } catch {
+    window.$message?.error(bi('复制失败，请检查剪贴板权限', 'Failed to copy configuration'));
+  }
 }
 
 function handleReset() {
@@ -39,17 +47,10 @@ function handleReset() {
     window.$message?.success($t('theme.configOperation.resetSuccessMsg'));
   }, 50);
 }
-
-const dataClipboardText = computed(() => getClipboardText());
-
-onMounted(() => {
-  initClipboard();
-});
 </script>
 
 <template>
   <div class="w-full flex justify-between">
-    <textarea id="themeConfigCopyTarget" v-model="dataClipboardText" class="absolute opacity-0 -z-1" />
     <NPopconfirm
       :positive-text="bi('确认重置', 'Confirm Reset')"
       :negative-text="bi('取消', 'Cancel')"
@@ -65,9 +66,7 @@ onMounted(() => {
         )
       }}
     </NPopconfirm>
-    <div ref="domRef" data-clipboard-target="#themeConfigCopyTarget">
-      <NButton type="primary">{{ $t('theme.configOperation.copyConfig') }}</NButton>
-    </div>
+    <NButton type="primary" @click="handleCopyConfig">{{ $t('theme.configOperation.copyConfig') }}</NButton>
   </div>
 </template>
 

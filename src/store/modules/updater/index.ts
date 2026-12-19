@@ -129,7 +129,7 @@ export const useUpdaterStore = defineStore('sct-updater', () => {
   const desktopBridge = useDesktopBridge();
 
   const autoCheckEnabled = ref<boolean>(readBoolPref(AUTO_CHECK_KEY, true));
-  const useMirror = ref<boolean>(readBoolPref(USE_MIRROR_KEY, false));
+  const useMirror = ref<boolean>(readBoolPref(USE_MIRROR_KEY, true));
   const ignoredVersion = ref<string>(readIgnoredVersion());
 
   const checking = ref(false);
@@ -192,45 +192,58 @@ export const useUpdaterStore = defineStore('sct-updater', () => {
       if (nativeRes) {
         result = nativeRes;
       } else {
-        // 浏览器端降级查询公开 API
+        // 浏览器端降级查询公开 API（开启国内镜像时失败自动回退直连 GitHub API）
         const apiUrl = 'https://api.github.com/repos/zzephyrxx/sanchitai/releases/latest';
-        const targetUrl = useMirror.value ? `https://gh-proxy.com/${apiUrl}` : apiUrl;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10_000);
-        try {
-          const resp = await fetch(targetUrl, {
-            headers: { Accept: 'application/vnd.github+json' },
-            signal: controller.signal
-          });
-          if (!resp.ok) {
-            throw new Error(`GitHub 接口返回 ${resp.status}`);
+        const candidates = useMirror.value ? [`https://gh-proxy.com/${apiUrl}`, apiUrl] : [apiUrl];
+        let data: {
+          tag_name?: string;
+          name?: string;
+          body?: string;
+          published_at?: string;
+          html_url?: string;
+          assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
+        } | null = null;
+        let lastErr: unknown = null;
+
+        for (const targetUrl of candidates) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10_000);
+          try {
+            const resp = await fetch(targetUrl, {
+              headers: { Accept: 'application/vnd.github+json' },
+              signal: controller.signal
+            });
+            if (!resp.ok) {
+              throw new Error(`GitHub 接口返回 ${resp.status}`);
+            }
+            data = await resp.json();
+            break;
+          } catch (err) {
+            lastErr = err;
+          } finally {
+            clearTimeout(timer);
           }
-          const data = (await resp.json()) as {
-            tag_name?: string;
-            name?: string;
-            body?: string;
-            published_at?: string;
-            html_url?: string;
-            assets?: Array<{ name: string; browser_download_url: string; size?: number }>;
-          };
-          const latest = (data.tag_name ?? '').trim();
-          const hasUpdate = Boolean(latest) && compareSemver(latest, APP_VERSION) > 0;
-          const matchedAsset = pickBrowserPlatformAsset(data.assets);
-          result = {
-            hasUpdate,
-            currentVersion: APP_VERSION,
-            latestVersion: latest || APP_VERSION,
-            releaseName: data.name || latest || APP_VERSION,
-            releaseNotes: data.body || '',
-            publishedAt: data.published_at || '',
-            htmlUrl: data.html_url || 'https://github.com/zzephyrxx/sanchitai/releases/latest',
-            assetName: matchedAsset?.name ?? null,
-            assetSize: matchedAsset?.size ?? 0,
-            downloadUrl: matchedAsset?.browser_download_url ?? null
-          };
-        } finally {
-          clearTimeout(timer);
         }
+
+        if (!data) {
+          throw lastErr instanceof Error ? lastErr : new Error('无法连接更新服务', { cause: lastErr });
+        }
+
+        const latest = (data.tag_name ?? '').trim();
+        const hasUpdate = Boolean(latest) && compareSemver(latest, APP_VERSION) > 0;
+        const matchedAsset = pickBrowserPlatformAsset(data.assets);
+        result = {
+          hasUpdate,
+          currentVersion: APP_VERSION,
+          latestVersion: latest || APP_VERSION,
+          releaseName: data.name || latest || APP_VERSION,
+          releaseNotes: data.body || '',
+          publishedAt: data.published_at || '',
+          htmlUrl: data.html_url || 'https://github.com/zzephyrxx/sanchitai/releases/latest',
+          assetName: matchedAsset?.name ?? null,
+          assetSize: matchedAsset?.size ?? 0,
+          downloadUrl: matchedAsset?.browser_download_url ?? null
+        };
       }
 
       release.value = result;

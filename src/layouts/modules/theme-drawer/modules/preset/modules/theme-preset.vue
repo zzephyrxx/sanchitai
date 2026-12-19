@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { defu } from 'defu';
+import { jsonClone } from '@sa/utils';
 import { $t } from '@/locales';
 import { useThemeStore } from '@/store/modules/theme';
 import { themeSettings } from '@/theme/settings';
@@ -81,9 +82,23 @@ const getPresetDesc = (preset: ThemePreset): string => {
   }
 };
 
-const applyPreset = (preset: ThemePreset): void => {
-  const mergedPreset = defu(preset, themeSettings);
-  const { themeScheme, themePreset, grayscale, colourWeakness, layout, watermark, naiveui, ...rest } = mergedPreset;
+const applyPreset = (preset: ThemePreset & { id?: string }): void => {
+  const mergedPreset = defu(jsonClone(preset), jsonClone(themeSettings));
+  const {
+    id: _id,
+    name: _name,
+    desc: _desc,
+    i18nkey: _i18nkey,
+    version: _version,
+    themeScheme,
+    themePreset,
+    grayscale,
+    colourWeakness,
+    layout,
+    watermark,
+    naiveui,
+    ...rest
+  } = mergedPreset;
   themeStore.setThemeScheme(themeScheme);
   themeStore.setThemePreset(themePreset ?? 'default', undefined, {
     skipTransition: true,
@@ -97,12 +112,19 @@ const applyPreset = (preset: ThemePreset): void => {
 
   Object.assign(themeStore, {
     ...rest,
+    density: themeStore.density,
+    fontConfig: { ...themeStore.fontConfig },
     layout: { ...themeStore.layout, scrollMode: layout.scrollMode },
     page: { ...rest.page },
-    header: { ...rest.header },
+    header: {
+      ...rest.header,
+      multilingual: { ...themeStore.header.multilingual },
+      globalSearch: { ...themeStore.header.globalSearch },
+      tools: { ...themeStore.header.tools }
+    },
     tab: { ...rest.tab },
     sider: { ...rest.sider },
-    footer: { ...rest.footer },
+    footer: { ...rest.footer, visible: themeStore.footer.visible },
     watermark: { ...watermark },
     tokens: { ...rest.tokens }
   });

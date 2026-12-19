@@ -6,5 +6,6 @@ export enum SetupStoreId {
   Tab = 'tab-store',
   WorkData = 'workdata-store',
   Identity = 'identity-store',
-  AppLock = 'applock-store'
+  AppLock = 'applock-store',
+  Mcp = 'mcp-store'
 }

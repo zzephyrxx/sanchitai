@@ -16,6 +16,7 @@
  *   · 公文页码：四号宋体（14pt），奇偶页不同，奇数页居右空一字、偶数页居左空一字，左右一字线
  */
 import { saveFileWithPicker } from '@/utils/save-file';
+import type { SaveFileResult } from '@/utils/save-file';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -548,20 +549,15 @@ export async function buildOfficialDocxBlob(title: string, body: string): Promis
 }
 
 /** 导出符合 GB/T 9704-2012 标准的 Word (.docx) 文件 */
-export async function exportOfficialDocx(
-  filename: string,
-  title: string,
-  body: string
-): Promise<'saved' | 'cancelled'> {
+export async function exportOfficialDocx(filename: string, title: string, body: string): Promise<SaveFileResult> {
   const cleanName = (filename || title || '党支部公文')
     .trim()
     .replace(/\.docx?$/i, '')
     .replace(/[/\\:*?"<>|]/g, '·')
     .replace(/\s+/g, ' ')
     .trim();
-  const res = await saveFileWithPicker(() => buildOfficialDocxBlob(title, body), {
+  return saveFileWithPicker(() => buildOfficialDocxBlob(title, body), {
     suggestedName: `${cleanName}.docx`,
     types: [{ description: 'Word 公文文档 (.docx)', mime: DOCX_MIME, extensions: ['.docx'] }]
   });
-  return res.status === 'saved' ? 'saved' : 'cancelled';
 }

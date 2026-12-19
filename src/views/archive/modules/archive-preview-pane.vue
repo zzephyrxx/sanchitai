@@ -4,6 +4,7 @@ import dayjs from 'dayjs';
 import { base64ToBlob, openArchiveInOs, readArchiveFile, writeArchiveBlob } from '@/utils/archive-bridge';
 import type { ArchiveEntry } from '@/utils/archive-bridge';
 import { ARCHIVE_SOURCE_MODULE_META, classifyArchiveEntry, formatFileSize } from '@/utils/archive-templates';
+import { ELASTIC_SPRING_TRANSITION } from '@/utils/elastic-resize';
 import { useWorkDataStore } from '@/store/modules/work-data';
 
 defineOptions({ name: 'ArchivePreviewPane' });
@@ -13,12 +14,14 @@ interface Props {
   width?: number;
   isPinned?: boolean;
   isResizing?: boolean;
+  isBouncing?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  width: 340,
+  width: 352,
   isPinned: false,
-  isResizing: false
+  isResizing: false,
+  isBouncing: false
 });
 
 const emit = defineEmits<{
@@ -364,7 +367,10 @@ async function saveMeta() {
 <template>
   <div
     class="archive-inspector h-full flex flex-shrink-0 flex-col overflow-hidden bg-[var(--sct-container)]"
-    :style="{ width: `${width}px` }"
+    :style="{
+      width: `${width}px`,
+      transition: props.isBouncing && !props.isResizing ? ELASTIC_SPRING_TRANSITION : undefined
+    }"
   >
     <div class="archive-inspector-head flex items-center justify-between border-b border-[var(--sct-border)]">
       <div class="flex items-center gap-6px text-14px font-bold text-[var(--sct-ink)]">
@@ -405,8 +411,10 @@ async function saveMeta() {
         </div>
       </div>
 
-      <!-- 紧凑单行操作栏 -->
-      <div class="mt-12px flex items-center justify-between gap-6px border-y border-[var(--sct-border)] py-8px">
+      <!-- 自适应紧凑操作栏（窄宽或大字号下自动安全换行，杜绝删除图标越界裁切） -->
+      <div
+        class="mt-12px flex flex-wrap items-center justify-between gap-x-6px gap-y-6px border-y border-[var(--sct-border)] py-8px"
+      >
         <NButton
           v-if="entry.isDir"
           size="small"
@@ -422,7 +430,7 @@ async function saveMeta() {
           默认程序打开
         </NButton>
 
-        <div class="flex flex-shrink-0 items-center gap-2px">
+        <div class="flex flex-wrap items-center gap-2px">
           <NButton v-if="canOpenLightbox" size="small" quaternary title="弹窗放大预览" @click="lightboxShow = true">
             <template #icon><SvgIcon icon="lucide:maximize-2" class="text-15px" /></template>
           </NButton>

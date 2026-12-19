@@ -18,6 +18,7 @@ import {
 } from '@/utils/party-points';
 import type { MemberYearPointSummary } from '@/utils/party-points';
 import { printHtml } from '@/utils/print';
+import { notifyExportSaved } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSvgIcon } from '@/hooks/common/icon';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -185,7 +186,7 @@ async function handleExportExcelWithPrivacy(
 ) {
   exporting.value = true;
   try {
-    const status = await exportBranchPointsExcel({
+    const res = await exportBranchPointsExcel({
       branchName: workStore.branchName,
       year: selectedYear.value,
       scheme: activeScheme.value,
@@ -195,10 +196,10 @@ async function handleExportExcelWithPrivacy(
       privacyMode,
       target
     });
-    if (status === 'saved') {
+    if (res.status === 'saved') {
       exportModalShow.value = false;
       if (target === 'external') {
-        window.$message?.success('已导出《支部积分汇总表》+《全员积分明细流水》Excel');
+        notifyExportSaved(res, '党员积分记录表已导出', '含《支部积分汇总表》+《全员积分明细流水》双表');
       }
     }
   } catch (err) {

@@ -7,8 +7,10 @@
  */
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
-import { SetupStoreId } from '@/enum';
 import { sha256 } from '@/utils/hash';
+import { syncAppLockToBackend } from '@/utils/mcp-bridge';
+import { useMcpStore } from '@/store/modules/mcp';
+import { SetupStoreId } from '@/enum';
 
 const K = {
   enabled: 'sct-lock-enabled',
@@ -20,7 +22,13 @@ const K = {
 } as const;
 
 /** 预设找回密码问题 */
-export const LOCK_QUESTIONS = ['您母亲的姓名是？', '您小学的全称是？', '您出生的城市是？', '您读过的第一本专业书是？', '您导师的姓氏是？'];
+export const LOCK_QUESTIONS = [
+  '您母亲的姓名是？',
+  '您小学的全称是？',
+  '您出生的城市是？',
+  '您读过的第一本专业书是？',
+  '您导师的姓氏是？'
+];
 
 export const useAppLockStore = defineStore(SetupStoreId.AppLock, () => {
   const enabled = ref(localStorage.getItem(K.enabled) === 'Y');
@@ -69,6 +77,15 @@ export const useAppLockStore = defineStore(SetupStoreId.AppLock, () => {
     return true;
   }
 
+  let skipNextWatchSync = false;
+
+  async function pushAppLockState(isEnabled: boolean, isLocked: boolean, explicitDisable = false) {
+    const nextStatus = await syncAppLockToBackend(isEnabled, isLocked, explicitDisable);
+    if (nextStatus) {
+      useMcpStore().applyExternalStatus(nextStatus);
+    }
+  }
+
   /** 关闭应用锁（需验证密码） */
   async function disable(pwd: string): Promise<boolean> {
     const hash = await sha256(pwd);
@@ -76,9 +93,11 @@ export const useAppLockStore = defineStore(SetupStoreId.AppLock, () => {
       window.$message?.error('密码不正确');
       return false;
     }
+    skipNextWatchSync = true;
     enabled.value = false;
     locked.value = false;
     persist();
+    void pushAppLockState(false, false, true);
     return true;
   }
 
@@ -99,7 +118,7 @@ export const useAppLockStore = defineStore(SetupStoreId.AppLock, () => {
 
   function lock() {
     if (!enabled.value) {
-      window.$message?.info('尚未启用应用锁，可在「设置 → 应用锁」开启');
+      window.$message?.info('尚未启用应用锁，可在「设置 → 隐私与安全」开启');
       return;
     }
     locked.value = true;
@@ -133,7 +152,17 @@ export const useAppLockStore = defineStore(SetupStoreId.AppLock, () => {
     persist();
   }
 
-
+  watch(
+    [enabled, locked],
+    ([isEnabled, isLocked]) => {
+      if (skipNextWatchSync) {
+        skipNextWatchSync = false;
+        return;
+      }
+      void pushAppLockState(isEnabled, isLocked, false);
+    },
+    { immediate: true }
+  );
 
   // ---------------- 闲置自动锁 ----------------
   // 手动活动追踪（vueuse useIdle 不支持动态 timeout）

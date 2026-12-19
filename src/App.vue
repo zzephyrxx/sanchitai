@@ -5,6 +5,7 @@ import type { WatermarkProps } from 'naive-ui';
 import { schedulePushToBridge, useDesktopBridge } from './utils/desktop-bridge';
 import { naiveDateLocales, naiveLocales } from './locales/naive';
 import { useAppStore } from './store/modules/app';
+import { useMcpStore } from './store/modules/mcp';
 import { useThemeStore } from './store/modules/theme';
 import { useUpdaterStore } from './store/modules/updater';
 import { useWorkDataStore } from './store/modules/work-data';
@@ -12,6 +13,7 @@ import UpdateNotifier from './components/common/update-notifier.vue';
 import AppLockOverlay from './components/custom/app-lock-overlay.vue';
 import ArchiveSaveModal from './components/custom/archive-save-modal.vue';
 import CloseConfirmModal from './components/custom/close-confirm-modal.vue';
+import McpAuditDrawer from './components/custom/mcp-audit-drawer.vue';
 import OnboardingGuideModal from './components/custom/onboarding-guide-modal.vue';
 
 defineOptions({
@@ -19,6 +21,7 @@ defineOptions({
 });
 
 const appStore = useAppStore();
+const mcpStore = useMcpStore();
 const themeStore = useThemeStore();
 const workStore = useWorkDataStore();
 const updaterStore = useUpdaterStore();
@@ -56,6 +59,7 @@ function handleGlobalContextMenu(e: MouseEvent) {
 
 onMounted(() => {
   updaterStore.scheduleAutoCheck();
+  void mcpStore.init();
   window.addEventListener('contextmenu', handleGlobalContextMenu);
 });
 
@@ -73,6 +77,7 @@ watch(
     workStore.devStages,
     workStore.feeRecords,
     workStore.talks,
+    workStore.docTemplates,
     workStore.docsList,
     workStore.attendance,
     workStore.pointRecords,
@@ -82,7 +87,6 @@ watch(
     workStore.volunteerActivities,
     workStore.workspaceConfig,
     workStore.partyGroupNames,
-    workStore.youthCommitteeSlots,
     workStore.committeeSlots,
     workStore.monthlyTaskTemplates,
     workStore.archiveTemplateConfig,
@@ -143,6 +147,8 @@ const watermarkProps = computed<WatermarkProps>(() => {
       <CloseConfirmModal />
       <!-- 三尺台：全局统一「存入档案柜」归档确认弹窗 -->
       <ArchiveSaveModal />
+      <!-- 三尺台：MCP 外部 AI 控制审计日志与一键急停/回滚抽屉 -->
+      <McpAuditDrawer />
       <!-- 三尺台：GitHub Release 右上角更新提示弹窗 -->
       <UpdateNotifier />
       <!-- 三尺台：首次两段式全屏画册引导 & 10 项核心秘籍 -->

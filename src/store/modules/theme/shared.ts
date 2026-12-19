@@ -1,28 +1,43 @@
 import type { GlobalThemeOverrides } from 'naive-ui';
 import { defu } from 'defu';
 import { addColorAlpha, getColorPalette, getPaletteColorByNumber, getRgb } from '@sa/color';
+import { jsonClone } from '@sa/utils';
 import { DARK_CLASS } from '@/constants/app';
 import { toggleHtmlClass } from '@/utils/common';
 import { localStg } from '@/utils/storage';
 import { overrideThemeSettings, themeSettings } from '@/theme/settings';
 import { themeVars } from '@/theme/vars';
 
+const V0210_DEFAULTS_MIGRATED_KEY = 'sct:theme:migrated-v0210-defaults';
+
 /** Init theme settings（开发与生产环境均持久化用户主题与字体设置，刷新页面不丢失） */
 export function initThemeSettings() {
   const localSettings = localStg.get('themeSettings');
 
-  let settings = defu(localSettings, themeSettings);
+  let settings = defu(localSettings ? jsonClone(localSettings) : {}, jsonClone(themeSettings));
 
-  // 确保旧缓存下也默认开启顶栏多语言切换与全局搜索入口
-  if (settings.header) {
-    settings.header.multilingual = { visible: true };
-    settings.header.globalSearch = { visible: true };
+  // 一次性迁移 v0.2.10 新默认项（显示底部默认关闭、顶栏精简默认），仅对旧版无 header.tools 配置执行一次
+  try {
+    if (localStorage.getItem(V0210_DEFAULTS_MIGRATED_KEY) !== '1') {
+      if (!localSettings?.header?.tools) {
+        if (settings.footer) {
+          settings.footer.visible = false;
+        }
+        if (settings.header) {
+          settings.header.multilingual = { visible: false };
+          settings.header.tools = { ...themeSettings.header.tools };
+        }
+      }
+      localStorage.setItem(V0210_DEFAULTS_MIGRATED_KEY, '1');
+    }
+  } catch {
+    /* ignore storage errors */
   }
 
   const isOverride = localStg.get('overrideThemeFlag') === BUILD_TIME;
 
   if (!isOverride) {
-    settings = defu(overrideThemeSettings, settings);
+    settings = defu(jsonClone(overrideThemeSettings), settings);
 
     localStg.set('overrideThemeFlag', BUILD_TIME);
   }

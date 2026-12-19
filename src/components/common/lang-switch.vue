@@ -52,7 +52,7 @@ function changeLang(lang: App.I18n.LangType) {
   <NDropdown :value="lang" :options="dropdownOptions" trigger="click" @select="changeLang">
     <div>
       <ButtonIcon :tooltip-content="tooltipContent">
-        <SvgIcon icon="heroicons:language" />
+        <SvgIcon icon="lucide:languages" />
       </ButtonIcon>
     </div>
   </NDropdown>

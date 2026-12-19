@@ -5,6 +5,7 @@
  */
 import { computed, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
+import { notifyExportSaved } from '@/utils/save-file';
 import { exportTransferRegistryExcel } from '@/utils/transfer';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -196,9 +197,9 @@ async function handleExportBatchRegistry(mode: Sct.ExportPrivacyMode) {
     records: sourceRecs.map(r => ({ transfer: r, member: workStore.memberOf(r.member_id) })),
     privacyMode: mode
   });
-  if (res === 'saved') {
+  if (res.status === 'saved') {
     exportModalShow.value = false;
-    window.$message?.success('《组织关系转接登记表》已导出');
+    notifyExportSaved(res, '《组织关系转接登记表》已导出');
   }
 }
 </script>

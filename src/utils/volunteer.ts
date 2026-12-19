@@ -8,6 +8,8 @@
 import dayjs from 'dayjs';
 import { esc } from '@/utils/print';
 import { formatIdCardForExport, formatPhoneForExport, privacyModeFileSuffix } from '@/utils/privacy-export';
+import { saveFileWithPicker } from '@/utils/save-file';
+import type { SaveFileResult } from '@/utils/save-file';
 
 export interface MemberVolunteerSummary {
   member: Sct.Member;
@@ -248,8 +250,7 @@ export async function exportVolunteerExcel(opts: {
   privacyMode: Sct.ExportPrivacyMode;
   includeConversion?: boolean;
   target?: 'external' | 'archive';
-}): Promise<'saved' | 'cancelled'> {
-  const XLSX = await import('xlsx');
+}): Promise<SaveFileResult> {
   const { branchName, rangeLabel, summaries, activities, privacyMode, includeConversion, target = 'external' } = opts;
 
   const summaryRows = summaries.map((s, idx) => {
@@ -299,17 +300,20 @@ export async function exportVolunteerExcel(opts: {
     }
   }
 
-  const wb = XLSX.utils.book_new();
-  const wsSummary = XLSX.utils.json_to_sheet(summaryRows.length ? summaryRows : [{ 提示: '暂无汇总记录' }]);
-  XLSX.utils.book_append_sheet(wb, wsSummary, '按人汇总公示表');
+  const buildBlob = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.json_to_sheet(summaryRows.length ? summaryRows : [{ 提示: '暂无汇总记录' }]);
+    XLSX.utils.book_append_sheet(wb, wsSummary, '按人汇总公示表');
 
-  const wsDetail = XLSX.utils.json_to_sheet(detailRows.length ? detailRows : [{ 提示: '暂无活动明细' }]);
-  XLSX.utils.book_append_sheet(wb, wsDetail, '按活动明细表');
+    const wsDetail = XLSX.utils.json_to_sheet(detailRows.length ? detailRows : [{ 提示: '暂无活动明细' }]);
+    XLSX.utils.book_append_sheet(wb, wsDetail, '按活动明细表');
 
-  const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
-  const blob = new Blob([buf], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  });
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+    return new Blob([buf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+  };
 
   const suggestedName = `${branchName}_志愿时长公示表_${rangeLabel}${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
   const types = [
@@ -323,19 +327,17 @@ export async function exportVolunteerExcel(opts: {
   if (target === 'archive') {
     const { promptSaveToArchive } = await import('@/utils/archive-bus');
     const res = await promptSaveToArchive({
-      blobOrFactory: blob,
+      blobOrFactory: buildBlob,
       suggestedName,
       types,
       sourceModule: 'volunteer',
       sourceLabel: `志愿时长公示表（${rangeLabel}）`,
       defaultTags: ['志愿时长']
     });
-    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+    return res.status === 'cancelled' ? { status: 'cancelled' } : { status: 'saved', fileName: res.fileName };
   }
 
-  const { saveFileWithPicker } = await import('@/utils/save-file');
-  const res = await saveFileWithPicker(blob, { suggestedName, types });
-  return res.status === 'saved' ? 'saved' : 'cancelled';
+  return saveFileWithPicker(buildBlob, { suggestedName, types });
 }
 
 /** 生成电子纸风格《志愿服务时长公示表》打印 HTML */

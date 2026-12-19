@@ -10,6 +10,7 @@ import { INCOMING_AUDIT_ITEMS } from '@/constants/workspace-presets';
 import { exportOfficialDocx } from '@/utils/official-docx';
 import { formatIdCardForExport, formatPhoneForExport, privacyModeFileSuffix } from '@/utils/privacy-export';
 import { saveFileWithPicker } from '@/utils/save-file';
+import type { SaveFileResult } from '@/utils/save-file';
 
 /** 导出《组织关系转接登记表》Excel（对齐基层党组织常见报送列，支持隐私分级） */
 export async function exportTransferRegistryExcel(opts: {
@@ -17,7 +18,7 @@ export async function exportTransferRegistryExcel(opts: {
   records: ReadonlyArray<{ transfer: Sct.TransferRecord; member?: Sct.Member }>;
   privacyMode: Sct.ExportPrivacyMode;
   target?: 'external' | 'archive';
-}): Promise<'saved' | 'cancelled'> {
+}): Promise<SaveFileResult> {
   const { branchName, records, privacyMode, target = 'external' } = opts;
 
   const rows = records.map(({ transfer, member }, idx) => ({
@@ -72,11 +73,10 @@ export async function exportTransferRegistryExcel(opts: {
       sourceLabel: '组织关系转接登记表',
       defaultTags: ['组织关系转接']
     });
-    return res.status === 'cancelled' ? 'cancelled' : 'saved';
+    return res.status === 'cancelled' ? { status: 'cancelled' } : { status: 'saved', fileName: res.fileName };
   }
 
-  const res = await saveFileWithPicker(buildBlob, { suggestedName, types });
-  return res.status === 'saved' ? 'saved' : 'cancelled';
+  return saveFileWithPicker(buildBlob, { suggestedName, types });
 }
 
 /** 生成《党员档案自提申请书》文本 */
@@ -149,10 +149,6 @@ export function buildArchiveVerifyLetterText(opts: {
 }
 
 /** 导出公文为符合 GB/T 9704-2012 标准的 Word (.docx) 文档 */
-export async function downloadTextAsDoc(
-  filename: string,
-  title: string,
-  plainText: string
-): Promise<'saved' | 'cancelled'> {
+export async function downloadTextAsDoc(filename: string, title: string, plainText: string): Promise<SaveFileResult> {
   return exportOfficialDocx(filename, title, plainText);
 }

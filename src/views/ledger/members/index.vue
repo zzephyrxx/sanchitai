@@ -16,6 +16,7 @@ import {
 import { onTourCommand } from '@/utils/onboarding-bus';
 import { buildSeatSheet, printHtml } from '@/utils/print';
 import { formatIdCardForExport, formatPhoneForExport, privacyModeFileSuffix } from '@/utils/privacy-export';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { exportTransferRegistryExcel } from '@/utils/transfer';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSvgIcon } from '@/hooks/common/icon';
@@ -522,16 +523,15 @@ async function handleConfirmRosterExport(
         privacyMode,
         target
       });
-      if (res === 'saved') {
+      if (res.status === 'saved') {
         rosterExportShow.value = false;
         if (target === 'external') {
-          window.$message?.success('《组织关系转接登记表》已导出');
+          notifyExportSaved(res, '《组织关系转接登记表》已导出');
         }
       }
       return;
     }
 
-    const XLSX = await import('xlsx');
     const scopeExportMap: Record<LifecycleScope, { list: Sct.Member[]; sheetName: string }> = {
       active: { list: listRows.value, sheetName: '在册人员花名册' },
       transferring_out: { list: workStore.transferringOutMembers, sheetName: '转出办理中名册' },
@@ -572,11 +572,14 @@ async function handleConfirmRosterExport(
       return row;
     });
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 提示: '暂无人员记录' }]);
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
-    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const buildBlob = async () => {
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 提示: '暂无人员记录' }]);
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+      return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    };
     const suggestedName = `${workStore.branchName}_花名册${privacyModeFileSuffix(privacyMode)}_${dayjs().format('YYYYMMDD')}.xlsx`;
     const types = [
       {
@@ -588,7 +591,7 @@ async function handleConfirmRosterExport(
     if (target === 'archive') {
       const { promptSaveToArchive } = await import('@/utils/archive-bus');
       const res = await promptSaveToArchive({
-        blobOrFactory: blob,
+        blobOrFactory: buildBlob,
         suggestedName,
         types,
         sourceModule: 'members',
@@ -600,11 +603,10 @@ async function handleConfirmRosterExport(
       }
       return;
     }
-    const { saveFileWithPicker } = await import('@/utils/save-file');
-    const res = await saveFileWithPicker(blob, { suggestedName, types });
+    const res = await saveFileWithPicker(buildBlob, { suggestedName, types });
     if (res.status === 'saved') {
       rosterExportShow.value = false;
-      window.$message?.success('人员花名册已导出');
+      notifyExportSaved(res, '人员花名册已导出');
     }
   } catch (err) {
     window.$message?.error(`导出失败：${(err as Error).message}`);

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import GlobalSettings from './modules/global-settings.vue';
 import WatermarkSettings from './modules/watermark-settings.vue';
 
 defineOptions({
@@ -9,7 +8,6 @@ defineOptions({
 
 <template>
   <div class="flex-col-stretch gap-16px">
-    <GlobalSettings />
     <WatermarkSettings />
   </div>
 </template>

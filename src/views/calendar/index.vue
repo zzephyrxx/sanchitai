@@ -760,10 +760,7 @@ function openDetail(_id: string, ev: Sct.CalEvent | null) {
 }
 
 const offCalTour = onTourCommand(cmd => {
-  if (cmd === 'calendar:open-first-event') {
-    const first = workStore.calEvents.find(e => !e.merged_into && e.status !== '已取消') ?? workStore.calEvents[0];
-    if (first) openDetail(first.id, first);
-  } else if (cmd === 'calendar:close-drawer' || cmd === 'tour:cleanup') {
+  if (cmd === 'calendar:close-drawer' || cmd === 'tour:cleanup') {
     detailShow.value = false;
     sideDrawerShow.value = false;
   }
@@ -1368,52 +1365,41 @@ function eventStatusTagType(status: Sct.EventStatus): 'success' | 'info' | 'warn
       </Transition>
     </Teleport>
 
-    <!-- 拖拽移动 / 拉伸时长确认小弹窗 -->
+    <!-- 拖拽移动 / 拉伸时长极简确认弹窗 -->
     <NModal
       :show="moveConfirm.visible"
       preset="card"
+      size="small"
+      :bordered="false"
       :title="
-        moveConfirm.kind === 'resize'
-          ? isEn
-            ? 'Confirm Duration Change'
-            : '确认调整日程时长'
-          : isEn
-            ? 'Confirm Reschedule'
-            : '确认调整日程时间'
+        moveConfirm.kind === 'resize' ? (isEn ? 'Adjust Duration' : '调整时长') : isEn ? 'Reschedule' : '调整时间'
       "
-      class="w-420px max-w-92vw"
+      class="w-360px max-w-90vw"
       :mask-closable="true"
       @update:show="val => !val && cancelMoveConfirm()"
     >
-      <div class="flex flex-col gap-12px">
-        <div class="flex items-center gap-8px text-14px font-bold text-[var(--sct-ink)]">
-          <span class="inline-block size-9px shrink-0 rounded-full" :style="{ background: moveConfirm.color }" />
+      <div class="flex flex-col gap-10px">
+        <div class="flex items-center gap-7px text-13.5px font-semibold text-[var(--sct-ink)]">
+          <span class="inline-block size-7px shrink-0 rounded-full" :style="{ background: moveConfirm.color }" />
           <span class="truncate">{{ moveConfirm.title }}</span>
         </div>
 
-        <div class="rounded-10px border border-[var(--sct-border)] bg-[var(--sct-soft)] px-12px py-10px text-12px">
-          <div class="flex items-center justify-between gap-8px text-gray-500">
-            <span>{{ isEn ? 'Original' : '原时间' }}</span>
-            <span class="font-mono">{{ moveConfirm.oldText }}</span>
-          </div>
-          <div class="my-6px flex justify-center text-gray-400">
-            <SvgIcon icon="lucide:arrow-down" class="text-13px" />
-          </div>
-          <div class="flex items-center justify-between gap-8px font-semibold text-[var(--sct-ink)]">
-            <span>{{ isEn ? 'Updated' : '调整为' }}</span>
-            <span class="font-mono text-[var(--sct-accent)]">{{ moveConfirm.newText }}</span>
-          </div>
+        <div
+          class="flex flex-col gap-3px border-l-2 pl-10px py-2px font-mono"
+          :style="{ borderColor: moveConfirm.color || 'var(--sct-accent)' }"
+        >
+          <span class="text-12px text-[var(--sct-muted)] line-through">{{ moveConfirm.oldText }}</span>
+          <span class="text-13px font-semibold text-[var(--sct-ink)]">{{ moveConfirm.newText }}</span>
         </div>
       </div>
 
       <template #footer>
         <div class="flex justify-end gap-8px">
-          <NButton size="small" secondary :disabled="moveConfirm.saving" @click="cancelMoveConfirm">
-            {{ isEn ? 'Cancel & Revert' : '取消还原' }}
+          <NButton size="small" quaternary :disabled="moveConfirm.saving" @click="cancelMoveConfirm">
+            {{ isEn ? 'Cancel' : '取消' }}
           </NButton>
           <NButton size="small" type="primary" :loading="moveConfirm.saving" @click="confirmMoveAdjustment">
-            <template #icon><SvgIcon icon="lucide:check" /></template>
-            {{ isEn ? 'Confirm' : '确认调整' }}
+            {{ isEn ? 'Confirm' : '确认' }}
           </NButton>
         </div>
       </template>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { NPopconfirm } from 'naive-ui';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { liveQuery } from 'dexie';
+import { schedulePushToBridge } from '@/utils/desktop-bridge';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
-import { db, getMeta, setMeta } from '@/db/db';
+import { db, setMeta } from '@/db/db';
 
 defineOptions({ name: 'PolicyPage' });
 
@@ -236,6 +238,7 @@ const pagedPolicyCards = computed(() => {
 
 async function persistPolicyCards() {
   await setMeta(POLICY_CARDS_META_KEY, JSON.parse(JSON.stringify(policyCards.value)));
+  schedulePushToBridge();
 }
 
 // ---------------- 1. 精致纯阅读弹窗（点击卡片打开） ----------------
@@ -385,12 +388,20 @@ interface PolicyFile {
 const importedFiles = ref<PolicyFile[]>([]);
 const fileInput = ref<HTMLInputElement>();
 
-onMounted(async () => {
-  try {
-    const savedCards = await getMeta<PolicyCard[]>(POLICY_CARDS_META_KEY);
-    if (Array.isArray(savedCards)) {
-      // 自动平滑纠正历史缓存中旧的 12371 失效链接
-      const builtInMap = new Map(DEFAULT_BUILT_IN.map(b => [b.id, b.url]));
+let cardsSub: { unsubscribe: () => void } | null = null;
+let filesSub: { unsubscribe: () => void } | null = null;
+
+onMounted(() => {
+  const builtInMap = new Map(DEFAULT_BUILT_IN.map(b => [b.id, b.url]));
+  cardsSub = liveQuery(async () => {
+    const row = await db.meta.get(POLICY_CARDS_META_KEY);
+    return Array.isArray(row?.value) ? (row.value as PolicyCard[]) : null;
+  }).subscribe({
+    next: savedCards => {
+      if (!savedCards) {
+        policyCards.value = cloneBuiltIn();
+        return;
+      }
       let migrated = false;
       const normalized = savedCards.map(c => {
         const freshUrl = builtInMap.get(c.id);
@@ -402,16 +413,14 @@ onMounted(async () => {
       });
       policyCards.value = normalized;
       if (migrated) {
-        await persistPolicyCards();
+        void persistPolicyCards();
       }
     }
-  } catch {
-    /* 首次加载使用默认内置法规 */
-  }
+  });
 
-  try {
+  filesSub = liveQuery(async () => {
     const rows = await db.meta.where('key').startsWith('policy-file-').toArray();
-    importedFiles.value = rows
+    return rows
       .map(r => {
         const val = r.value as { meta: Omit<PolicyFile, 'blob'>; data: number[] } | undefined;
         if (!val?.meta || !Array.isArray(val.data)) return null;
@@ -421,9 +430,18 @@ onMounted(async () => {
         };
       })
       .filter(Boolean) as PolicyFile[];
-  } catch {
-    /* 忽略首次加载空库 */
-  }
+  }).subscribe({
+    next: list => {
+      importedFiles.value = list;
+    }
+  });
+});
+
+onBeforeUnmount(() => {
+  cardsSub?.unsubscribe();
+  cardsSub = null;
+  filesSub?.unsubscribe();
+  filesSub = null;
 });
 
 async function onPick(e: Event) {
@@ -437,8 +455,8 @@ async function onPick(e: Event) {
     added_at: new Date().toISOString(),
     blob: f
   }));
-  importedFiles.value.push(...newRows);
   await Promise.all(newRows.map(row => saveToDb(row)));
+  schedulePushToBridge();
   window.$message?.success(`已导入 ${files.length} 个文件（存于本机）`);
   input.value = '';
 }
@@ -458,7 +476,7 @@ async function saveToDb(row: PolicyFile) {
 async function removeFile(id: string) {
   try {
     await db.meta.delete(`policy-file-${id}`);
-    importedFiles.value = importedFiles.value.filter(f => f.id !== id);
+    schedulePushToBridge();
     window.$message?.success('文件已移除');
   } catch (err) {
     window.$message?.error(`移除失败：${(err as Error).message}`);
@@ -466,9 +484,16 @@ async function removeFile(id: string) {
 }
 
 async function download(row: PolicyFile) {
-  await saveFileWithPicker(new Blob([row.blob], { type: row.mime }), {
-    suggestedName: row.name
-  });
+  try {
+    const res = await saveFileWithPicker(() => new Blob([row.blob], { type: row.mime }), {
+      suggestedName: row.name
+    });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, '政策文件已导出');
+    }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
+  }
 }
 
 function fmtSize(size: number) {

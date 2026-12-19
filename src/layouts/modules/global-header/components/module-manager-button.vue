@@ -10,6 +10,8 @@ import { useRouter } from 'vue-router';
 import type { RouteKey } from '@elegant-router/types';
 import { DEFAULT_ENABLED_MODULES, WORKSHOP_MODULES, WORKSHOP_MODULE_GROUPS } from '@/constants/workspace-presets';
 import type { WorkshopModuleGroup } from '@/constants/workspace-presets';
+import { pushToBridge } from '@/utils/desktop-bridge';
+import { useMcpStore } from '@/store/modules/mcp';
 import { useTabStore } from '@/store/modules/tab';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -22,9 +24,15 @@ withDefaults(defineProps<{ collapsed?: boolean; floating?: boolean }>(), {
 });
 
 const router = useRouter();
+const mcpStore = useMcpStore();
 const tabStore = useTabStore();
 const workStore = useWorkDataStore();
 const { bi } = useSctI18n();
+
+async function syncMcpAfterModuleChange() {
+  await pushToBridge(true).catch(() => false);
+  await mcpStore.refreshStatus();
+}
 
 const modalShow = ref(false);
 
@@ -61,13 +69,10 @@ async function redirectIfCurrentRouteDisabled(nextEnabled: Record<Sct.OptionalMo
 }
 
 async function toggleModule(key: Sct.OptionalModuleKey, val: boolean) {
-  const nextEnabled = {
-    ...enabledModules.value,
-    [key]: val
-  };
-  await workStore.updateWorkspaceConfig({ enabledModules: nextEnabled });
+  const next = await workStore.updateWorkspaceConfig({ enabledModules: { [key]: val } });
+  void syncMcpAfterModuleChange();
   if (!val) {
-    await redirectIfCurrentRouteDisabled(nextEnabled);
+    await redirectIfCurrentRouteDisabled(next.enabledModules);
   }
 }
 
@@ -75,6 +80,7 @@ async function enableAllModules() {
   await workStore.updateWorkspaceConfig({
     enabledModules: { ...DEFAULT_ENABLED_MODULES }
   });
+  void syncMcpAfterModuleChange();
   window.$message?.success('已开启全部功能模块');
 }
 
@@ -83,13 +89,10 @@ async function toggleGroupAll(group: WorkshopModuleGroup, val: boolean) {
   for (const m of WORKSHOP_MODULES) {
     if (m.group === group) patch[m.key] = val;
   }
-  const nextEnabled = {
-    ...enabledModules.value,
-    ...patch
-  };
-  await workStore.updateWorkspaceConfig({ enabledModules: nextEnabled });
+  const next = await workStore.updateWorkspaceConfig({ enabledModules: patch });
+  void syncMcpAfterModuleChange();
   if (!val) {
-    await redirectIfCurrentRouteDisabled(nextEnabled);
+    await redirectIfCurrentRouteDisabled(next.enabledModules);
   }
 }
 

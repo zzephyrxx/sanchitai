@@ -12,7 +12,7 @@ import {
   resolvePeriodFolderName,
   sanitizeArchiveSegment
 } from '@/utils/archive-templates';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 
 defineOptions({ name: 'ArchiveSaveModal' });
@@ -149,7 +149,7 @@ async function handleExportExternal() {
       types: activeRequest.types
     });
     if (res.status === 'saved') {
-      window.$message?.success(`已导出：${res.fileName || form.fileName.trim() || activeRequest.suggestedName}`);
+      notifyExportSaved(res, '已导出到外部');
       settle({ status: 'exported', fileName: res.fileName });
     }
   } catch (err) {

@@ -19,7 +19,7 @@ import type {
   MemberStandardField,
   ParsedWorkbook
 } from '@/utils/member-import';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
 
@@ -163,7 +163,7 @@ async function downloadTemplate() {
     ]
   });
   if (res.status === 'saved') {
-    window.$message?.success('标准导入模板已保存');
+    notifyExportSaved(res, '标准导入模板已保存');
   }
 }
 

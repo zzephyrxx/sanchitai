@@ -5,7 +5,7 @@ import type { DataTableColumns, DropdownOption } from 'naive-ui';
 import dayjs from 'dayjs';
 import { promptSaveToArchive } from '@/utils/archive-bus';
 import { buildOfficialDocxBlob, exportOfficialDocx } from '@/utils/official-docx';
-import { saveFileWithPicker } from '@/utils/save-file';
+import { notifyExportSaved, saveFileWithPicker } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSvgIcon } from '@/hooks/common/icon';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
@@ -186,12 +186,16 @@ function parseDocPreview(text: string): PreviewBlock[] {
 // ---------------- 通用导出与复制 ----------------
 async function exportDocMarkdown(title: string, body: string) {
   const safeName = title.trim() || '材料文档';
-  const res = await saveFileWithPicker(new Blob([body], { type: 'text/markdown;charset=utf-8' }), {
-    suggestedName: `${safeName}.md`,
-    types: [{ description: 'Markdown 文档', mime: 'text/markdown', extensions: ['.md'] }]
-  });
-  if (res.status === 'saved') {
-    window.$message?.success('已导出 Markdown 文档');
+  try {
+    const res = await saveFileWithPicker(() => new Blob([body], { type: 'text/markdown;charset=utf-8' }), {
+      suggestedName: `${safeName}.md`,
+      types: [{ description: 'Markdown 文档', mime: 'text/markdown', extensions: ['.md'] }]
+    });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, 'Markdown 文档已导出');
+    }
+  } catch (err) {
+    window.$message?.error(`导出 Markdown 失败：${(err as Error).message}`);
   }
 }
 
@@ -199,8 +203,8 @@ async function exportDocWord(title: string, body: string) {
   const safeName = title.trim() || '党支部工作材料';
   try {
     const res = await exportOfficialDocx(safeName, safeName, body);
-    if (res === 'saved') {
-      window.$message?.success('已按 GB/T 9704 公文格式导出标准 Word (.docx)');
+    if (res.status === 'saved') {
+      notifyExportSaved(res, 'Word 公文 (.docx) 已导出', '已按 GB/T 9704 公文格式排版');
     }
   } catch (err) {
     window.$message?.error(`导出 .docx 失败：${(err as Error).message}`);

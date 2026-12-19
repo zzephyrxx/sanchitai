@@ -7,6 +7,7 @@ import { promptSaveToArchive } from '@/utils/archive-bus';
 import {
   batchExportZip,
   batchSequential,
+  downloadBothPages,
   downloadPage,
   downloadSheet,
   printSheet,
@@ -18,6 +19,7 @@ import type { PbcRosterRow } from '@/utils/pbc/export';
 import { ensureReady, paint, preview } from '@/utils/pbc/render';
 import { H, TEMPLATE_LIST, TEMPLATE_MAP, W, partyAge } from '@/utils/pbc/templates';
 import type { PbcState } from '@/utils/pbc/templates';
+import { notifyExportSaved } from '@/utils/save-file';
 import { useWorkDataStore } from '@/store/modules/work-data';
 import { useSctI18n } from '@/hooks/common/sct-i18n';
 
@@ -549,13 +551,19 @@ function clearRoster() {
   window.$message?.success('批量名单已清空');
 }
 
-function downloadCsvTemplate() {
+async function downloadCsvTemplate() {
   const csv =
     '\uFEFF姓名,入党日期,寄语,支部名称,落款日期,党龄\r\n' +
     '陈明远,2021-05-20,"希望你牢记入党初心，发挥先锋模范作用。",中共智感硕博支部委员会（演示）,,\r\n' +
     '林嘉树,2022-11-18,,,,';
-  saveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), '政治生日贺卡_名单模板.csv');
-  window.$message?.success('已下载 CSV 名单模板');
+  try {
+    const res = await saveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), '政治生日贺卡_名单模板.csv');
+    if (res.status === 'saved') {
+      notifyExportSaved(res, 'CSV 名单模板已导出');
+    }
+  } catch (err) {
+    window.$message?.error(`导出失败：${(err as Error).message}`);
+  }
 }
 
 function parseCsvLine(line: string): string[] {
@@ -629,8 +637,10 @@ async function handleExportCurrent() {
   busy.value = true;
   try {
     const kind = viewMode.value === 'inner' ? 'inner' : 'cover';
-    await downloadPage(kind, currentRenderState.value, { scale: expScale.value, type: expType.value });
-    window.$message?.success(`已导出${kind === 'cover' ? '封面' : '内页'}`);
+    const res = await downloadPage(kind, currentRenderState.value, { scale: expScale.value, type: expType.value });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, `政治生日贺卡${kind === 'cover' ? '封面' : '内页'}已导出`);
+    }
   } catch (err) {
     window.$message?.error(`导出失败：${(err as Error).message}`);
   } finally {
@@ -667,11 +677,10 @@ async function handleExportBoth() {
   busy.value = true;
   try {
     const S = currentRenderState.value;
-    await Promise.all([
-      downloadPage('cover', S, { scale: expScale.value, type: expType.value }),
-      downloadPage('inner', S, { scale: expScale.value, type: expType.value })
-    ]);
-    window.$message?.success('已导出封面与内页');
+    const res = await downloadBothPages(S, { scale: expScale.value, type: expType.value });
+    if (res.status === 'saved') {
+      notifyExportSaved(res, '封面与内页已导出');
+    }
   } catch (err) {
     window.$message?.error(`导出失败：${(err as Error).message}`);
   } finally {
@@ -683,8 +692,10 @@ async function handleDownloadSheet(side: 'front' | 'back') {
   if (busy.value) return;
   busy.value = true;
   try {
-    await downloadSheet(side, currentRenderState.value);
-    window.$message?.success(`已导出 A4 ${side === 'front' ? '正面' : '背面'}拼版`);
+    const res = await downloadSheet(side, currentRenderState.value);
+    if (res.status === 'saved') {
+      notifyExportSaved(res, `A4 ${side === 'front' ? '正面' : '背面'}拼版已导出`);
+    }
   } catch (err) {
     window.$message?.error(`导出失败：${(err as Error).message}`);
   } finally {
@@ -709,12 +720,13 @@ async function handleBatchExport() {
     const onProgress = (idx: number, total: number, row: PbcRosterRow | null) => {
       batchProgress.value = row ? `正在生成 ${idx + 1}/${total}：${row.name}` : `已完成 ${total}/${total}`;
     };
-    if (rosterExportMode.value === 'zip') {
-      await batchExportZip(validRows, state, { scale: 2 }, onProgress);
-    } else {
-      await batchSequential(validRows, state, { scale: 2, type: 'image/png' }, onProgress);
+    const res =
+      rosterExportMode.value === 'zip'
+        ? await batchExportZip(validRows, state, { scale: 2 }, onProgress)
+        : await batchSequential(validRows, state, { scale: 2, type: 'image/png' }, onProgress);
+    if (res.status === 'saved') {
+      notifyExportSaved(res, `已生成 ${validRows.length} 位同志的政治生日贺卡`);
     }
-    window.$message?.success(`已生成 ${validRows.length} 位同志的政治生日贺卡`);
   } catch (err) {
     window.$message?.error(`批量生成失败：${(err as Error).message}`);
   } finally {

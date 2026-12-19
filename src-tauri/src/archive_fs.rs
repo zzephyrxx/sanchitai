@@ -896,6 +896,22 @@ pub fn search_entries(
     if needle.is_empty() {
         return Ok(Vec::new());
     }
+    search_entries_matching(root, scope_rel_path, limit, show_hidden, |name| {
+        name.to_lowercase().contains(&needle)
+    })
+}
+
+/// 按自定义谓词在安全作用域内检索档案柜条目（供 MCP 默认档在脱敏后匹配，避免人名搜索侧信道）
+pub fn search_entries_matching<F>(
+    root: &Path,
+    scope_rel_path: &str,
+    limit: usize,
+    show_hidden: bool,
+    mut predicate: F,
+) -> Result<Vec<ArchiveEntry>, String>
+where
+    F: FnMut(&str) -> bool,
+{
     let (root_canon, start_dir) = resolve_existing_safe(root, scope_rel_path)?;
     let max_results = limit.clamp(1, 200);
     let mut results = Vec::new();
@@ -928,7 +944,7 @@ pub fn search_entries(
             if should_skip_entry(&name, &p, show_hidden) {
                 continue;
             }
-            if name.to_lowercase().contains(&needle) {
+            if predicate(&name) {
                 if let Ok(item) = build_entry(&root_canon, &p, false, show_hidden) {
                     results.push(item);
                 }
@@ -1122,6 +1138,56 @@ pub fn read_file_preview(root: &Path, rel_path: &str, max_bytes: Option<u64>) ->
         "text": text,
         "base64": base64
     }))
+}
+
+/// 供 MCP 引擎安全读取允许的文本 / DOCX / PDF 字节（避免 TOCTOU 二次读盘与无效二进制 Base64 编码）
+pub fn read_file_bytes_for_mcp(
+    root: &Path,
+    rel_path: &str,
+    max_text_bytes: u64,
+    max_doc_bytes: u64,
+) -> Result<(ArchiveEntry, Vec<u8>, bool), String> {
+    let (root_canon, target) = resolve_existing_safe(root, rel_path)?;
+    if !target.is_file() {
+        return Err("只能读取文件，不能读取文件夹".to_string());
+    }
+    let entry = build_entry(&root_canon, &target, false, false)?;
+    let ext = entry.ext.to_ascii_lowercase();
+    let is_text = is_text_ext(&ext);
+    let is_extractable_doc = ext == "docx" || ext == "pdf";
+    if !is_text && !is_extractable_doc {
+        return Err(format!(
+            "出于隐私与安全策略，暂不支持读取 .{ext} 二进制/图片文件，仅支持纯文本（md/txt/csv/json/xml/yaml/log）及 .docx/.pdf 纯文本提取"
+        ));
+    }
+    let limit = if is_text { max_text_bytes } else { max_doc_bytes };
+    if entry.size > limit {
+        let mb = (limit as f64) / (1024.0 * 1024.0);
+        return Err(format!(
+            "文件体积超过安全阅读上限（{mb:.1} MB），已拒绝读取以保护上下文"
+        ));
+    }
+    let file = fs::File::open(&target).map_err(|e| format!("读取文件失败: {e}"))?;
+    let mut raw = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("读取文件失败: {e}"))?;
+    if (raw.len() as u64) > limit {
+        let mb = (limit as f64) / (1024.0 * 1024.0);
+        return Err(format!(
+            "文件体积超过安全阅读上限（{mb:.1} MB），已拒绝读取以保护上下文"
+        ));
+    }
+    Ok((entry, raw, is_text))
+}
+
+/// 校验并规范化档案柜内已存在条目的相对路径（供 MCP 建立 archive_links 前使用）
+pub fn validate_existing_rel_path(root: &Path, rel_path: &str) -> Result<String, String> {
+    let (root_canon, target) = resolve_existing_safe(root, rel_path)?;
+    if target == root_canon {
+        return Err("不能将档案柜根目录作为业务关联目标".to_string());
+    }
+    Ok(path_to_rel(&root_canon, &target))
 }
 
 pub fn rename_item(root: &Path, rel_path: &str, new_name: &str) -> Result<serde_json::Value, String> {
@@ -1540,13 +1606,15 @@ return outText
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
-$dlg.Title = '选择要导入档案柜的文件'
+$dlg.Title = $env:SCT_PICK_TITLE
 $dlg.Multiselect = $true
 $dlg.RestoreDirectory = $true
 if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
@@ -1556,13 +1624,22 @@ $owner.Dispose()
 "#;
         let out = Command::new("powershell")
             .args(["-NoProfile", "-STA", "-Command", script])
+            .env("SCT_PICK_TITLE", "选择要导入档案柜的文件")
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法打开文件选择器: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "无法打开文件选择器".to_string()
+            } else {
+                format!("文件选择器异常退出: {stderr}")
+            });
+        }
         let text = String::from_utf8_lossy(&out.stdout);
         Ok(text
             .lines()
-            .map(str::trim)
+            .map(|line| line.trim_start_matches('\u{feff}').trim())
             .filter(|line| !line.is_empty())
             .map(PathBuf::from)
             .collect())
@@ -1700,7 +1777,7 @@ mod tests {
         create_dir(&root, "2026年秋季学期/2026年12月工作/支委会").expect("mkdir sub");
         let moved = move_items(
             &root,
-            &[renamed_path.clone()],
+            std::slice::from_ref(&renamed_path),
             "2026年秋季学期/2026年12月工作/支委会",
         )
         .expect("move");
